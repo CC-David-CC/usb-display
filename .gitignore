@@ -27,4 +27,4 @@ results/*.stderr
 __pycache__/
 *.pyc
 tools/x11_move_demo
-results/*.err
+results/**/*.err
