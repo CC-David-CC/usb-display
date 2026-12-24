@@ -45,6 +45,28 @@ static void put_u64(uint8_t *p, uint64_t value) {
     }
 }
 
+/* Diagnostic: write a raw BGRA8888 buffer as a P6 PPM. */
+static int write_bgra_ppm(const char *path, const uint8_t *bgra,
+                          int width, int height) {
+    FILE *f = fopen(path, "wb");
+    if (!f) return -1;
+    fprintf(f, "P6\n%d %d\n255\n", width, height);
+    size_t row = (size_t)width * 4;
+    uint8_t *rgb = malloc((size_t)width * 3);
+    for (int y = 0; y < height; y++) {
+        const uint8_t *src = bgra + (size_t)y * row;
+        for (int x = 0; x < width; x++) {
+            rgb[x * 3 + 0] = src[x * 4 + 2];
+            rgb[x * 3 + 1] = src[x * 4 + 1];
+            rgb[x * 3 + 2] = src[x * 4 + 0];
+        }
+        fwrite(rgb, 1, (size_t)width * 3, f);
+    }
+    free(rgb);
+    fclose(f);
+    return 0;
+}
+
 /* Encode a protocol v2 header. Layout is documented in protocol.h. */
 static void encode_header(const FrameUpdate *update, uint8_t header[FRAME_HEADER_SIZE]) {
     memset(header, 0, FRAME_HEADER_SIZE);
@@ -228,6 +250,7 @@ int main(int argc, char **argv) {
     int verify_attempts = 0;
     double resync_seconds = 0;
     int hash_captures = 0;
+    const char *dump_dir = NULL;
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--port") == 0 && i + 1 < argc) port = atoi(argv[++i]);
         else if (strcmp(argv[i], "--fps") == 0 && i + 1 < argc) requested_fps = atoi(argv[++i]);
@@ -247,6 +270,9 @@ int main(int argc, char **argv) {
         }
         else if (strcmp(argv[i], "--hash-captures") == 0) {
             hash_captures = 1;
+        }
+        else if (strcmp(argv[i], "--dump-dir") == 0 && i + 1 < argc) {
+            dump_dir = argv[++i];
         }
         else if (strcmp(argv[i], "--help") == 0) { usage(argv[0]); return 0; }
         else { usage(argv[0]); return 2; }
@@ -413,6 +439,9 @@ int main(int argc, char **argv) {
              * the E0 baseline (one full-frame rectangle per capture). */
             uint64_t tx = ++transaction_id;
             size_t payload_bytes = (size_t)framebuffer.width * framebuffer.height * 4;
+            /* The full frame spans the whole framebuffer, so the packed
+             * wire layout and the memory layout coincide; no gather
+             * needed here (see the tile path for why it is needed). */
             send_result = send_rect_update(client, &framebuffer, &sequence,
                                            tx, 1, 0, FRAME_FLAG_FULL_FRAME,
                                            capture_realtime, capture_monotonic,
@@ -450,14 +479,41 @@ int main(int argc, char **argv) {
                     transactions++;
                     full_transactions++;
                     bytes += 2 * FRAME_HEADER_SIZE + payload_bytes;
+                    if (dump_dir) {
+                        char p[512];
+                        snprintf(p, sizeof p, "%s/cap_T%llu.ppm", dump_dir,
+                                 (unsigned long long)tx);
+                        write_bgra_ppm(p, framebuffer.pixels,
+                                       framebuffer.width, framebuffer.height);
+                        snprintf(p, sizeof p, "%s/ref_T%llu.ppm", dump_dir,
+                                 (unsigned long long)tx);
+                        write_bgra_ppm(p, reference.pixels,
+                                       framebuffer.width, framebuffer.height);
+                    }
+                    if (hash_captures) {
+                        fprintf(stderr,
+                                "REFHASH tx=%llu kind=full hash=%016llx\n",
+                                (unsigned long long)tx,
+                                (unsigned long long)fnv1a64(
+                                    reference.pixels,
+                                    (size_t)reference.width *
+                                    reference.height * 4));
+                    }
                 }
             }
         } else {
             /* Exact comparison against the receiver's expected state. */
             uint64_t compare_start = framebuffer_monotonic_ns();
             TileRect *rects = malloc(sizeof(TileRect) * (size_t)reference.tile_count);
-            if (!rects) {
+            uint64_t *rect_hashes = hash_captures
+                ? malloc(sizeof(uint64_t) * (size_t)reference.tile_count) : NULL;
+            TileRect *sent_rects = hash_captures
+                ? malloc(sizeof(TileRect) * (size_t)reference.tile_count) : NULL;
+            if (!rects || (hash_captures && (!rect_hashes || !sent_rects))) {
                 fprintf(stderr, "tile rectangle allocation failed\n");
+                free(rects);
+                free(rect_hashes);
+                free(sent_rects);
                 break;
             }
             uint64_t changed_pixels = 0;
@@ -476,10 +532,37 @@ int main(int argc, char **argv) {
             } else {
                 uint64_t tx = ++transaction_id;
                 int sent_tiles = 0;
+                /* The wire payload is tightly packed rows (protocol.h).
+                 * A rectangle inside the framebuffer is strided (row
+                 * stride = framebuffer.width * 4), so gather each tile
+                 * into a reusable packed buffer before sending. Passing
+                 * framebuffer.pixels + offset with length width*height*4
+                 * would put a contiguous raster span on the wire --
+                 * bleeding across framebuffer rows instead of the tile --
+                 * which corrupted every incremental update on the phone
+                 * while full-frame transactions (width == framebuffer
+                 * width, trivially contiguous) stayed correct. */
+                size_t max_rect_bytes = 0;
+                for (int r = 0; r < diff; r++) {
+                    size_t rb = (size_t)rects[r].width * rects[r].height * 4;
+                    if (rb > max_rect_bytes) max_rect_bytes = rb;
+                }
+                uint8_t *tile_buf = malloc(max_rect_bytes);
+                if (!tile_buf) {
+                    /* Nothing has been sent yet: skip this capture, keep
+                     * the reference valid, and retry on the next frame. */
+                    fprintf(stderr, "tile payload allocation failed; "
+                                    "skipping capture\n");
+                    free(rects);
+                    free(rect_hashes);
+                    free(sent_rects);
+                    continue;
+                }
                 for (int r = 0; r < diff; r++) {
                     const TileRect *rect = &rects[r];
-                    size_t offset = ((size_t)rect->y * framebuffer.width + rect->x) * 4;
                     size_t rect_bytes = (size_t)rect->width * rect->height * 4;
+                    tile_gather_pixels(framebuffer.pixels, framebuffer.width,
+                                       rect, tile_buf);
                     send_result = send_rect_update(client, &framebuffer, &sequence,
                                                    tx, (uint32_t)diff, (uint32_t)r,
                                                    0,
@@ -487,8 +570,19 @@ int main(int argc, char **argv) {
                                                    timing.capture_ns, timing.convert_ns,
                                                    rect->x, rect->y,
                                                    rect->width, rect->height,
-                                                   framebuffer.pixels + offset,
+                                                   tile_buf,
                                                    rect_bytes);
+                    if (hash_captures && rect_bytes <= 4096 * 4096) {
+                        uint64_t ph = fnv1a64(tile_buf, rect_bytes);
+                        fprintf(stderr,
+                                "RECT tx=%llu i=%d x=%u y=%u w=%u h=%u "
+                                "phash=%016llx\n",
+                                (unsigned long long)tx, r, rect->x, rect->y,
+                                rect->width, rect->height,
+                                (unsigned long long)ph);
+                        rect_hashes[sent_tiles] = ph;
+                        sent_rects[sent_tiles] = *rect;
+                    }
                     if (send_result != 0) break;
                     /* Ordered TCP success: the receiver's expected state now
                      * contains this exact rectangle. */
@@ -502,6 +596,23 @@ int main(int argc, char **argv) {
                     sent_tiles++;
                     rectangles++;
                     tx_payload_bytes += rect_bytes;
+                }
+                if (hash_captures && rect_hashes) {
+                    for (int r = 0; r < sent_tiles; r++) {
+                        const TileRect *sr = &sent_rects[r];
+                        size_t rb = (size_t)sr->width * sr->height * 4;
+                        tile_gather_pixels(framebuffer.pixels,
+                                           framebuffer.width, sr, tile_buf);
+                        uint64_t now_h = fnv1a64(tile_buf, rb);
+                        if (now_h != rect_hashes[r]) {
+                            fprintf(stderr,
+                                    "RECT2 tx=%llu i=%d CHANGED send=%016llx "
+                                    "post=%016llx\n",
+                                    (unsigned long long)tx, r,
+                                    (unsigned long long)rect_hashes[r],
+                                    (unsigned long long)now_h);
+                        }
+                    }
                 }
                 changed_tiles_total += (uint64_t)diff;
                 changed_pixels_total += changed_pixels;
@@ -531,9 +642,33 @@ int main(int argc, char **argv) {
                     tile_transactions++;
                     bytes += (uint64_t)sent_tiles * FRAME_HEADER_SIZE
                            + FRAME_HEADER_SIZE + tx_payload_bytes;
+                    if (dump_dir) {
+                        char p[512];
+                        snprintf(p, sizeof p, "%s/cap_T%llu.ppm", dump_dir,
+                                 (unsigned long long)tx);
+                        write_bgra_ppm(p, framebuffer.pixels,
+                                       framebuffer.width, framebuffer.height);
+                        snprintf(p, sizeof p, "%s/ref_T%llu.ppm", dump_dir,
+                                 (unsigned long long)tx);
+                        write_bgra_ppm(p, reference.pixels,
+                                       framebuffer.width, framebuffer.height);
+                    }
+                    if (hash_captures) {
+                        fprintf(stderr,
+                                "REFHASH tx=%llu kind=tiles rects=%d "
+                                "hash=%016llx\n",
+                                (unsigned long long)tx, sent_tiles,
+                                (unsigned long long)fnv1a64(
+                                    reference.pixels,
+                                    (size_t)reference.width *
+                                    reference.height * 4));
+                    }
                 }
+                free(tile_buf);
             }
             free(rects);
+            free(rect_hashes);
+            free(sent_rects);
         }
 
         uint64_t transmit_end = framebuffer_monotonic_ns();

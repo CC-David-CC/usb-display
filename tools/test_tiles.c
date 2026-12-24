@@ -271,6 +271,93 @@ int main(void) {
         free(frame); tile_state_free(&ref);
     }
 
+    /* G1: gather packs strided rows -- the wire payload contract.
+     * Hand-built 4x2 framebuffer; rect (1,0,2,2) must produce the packed
+     * rows [p(1,0) p(2,0) | p(1,1) p(2,1)], NOT the contiguous raster span
+     * [p(1,0) p(2,0) p(3,0) | p(4,0)... ] that the stride bug sent. */
+    {
+        uint8_t fb[4 * 2 * 4];
+        for (int y = 0; y < 2; y++) {
+            for (int x = 0; x < 4; x++) {
+                size_t o = ((size_t)y * 4 + x) * 4;
+                fb[o + 0] = (uint8_t)(y * 4 + x);        /* B */
+                fb[o + 1] = (uint8_t)(100 + y * 4 + x);  /* G */
+                fb[o + 2] = (uint8_t)(200 + y * 4 + x);  /* R */
+                fb[o + 3] = 255u;
+            }
+        }
+        TileRect r = rect(1, 0, 2, 2);
+        uint8_t out[2 * 2 * 4];
+        memset(out, 0xCD, sizeof out);
+        tile_gather_pixels(fb, 4, &r, out);
+        uint8_t expected[16] = {
+            1, 101, 201, 255,  2, 102, 202, 255,
+            5, 105, 205, 255,  6, 106, 206, 255,
+        };
+        CHECK(memcmp(out, expected, sizeof expected) == 0,
+              "gather did not produce packed tile rows");
+        uint8_t span[16];
+        memcpy(span, fb + 4, sizeof span); /* contiguous span from (1,0) */
+        CHECK(memcmp(out, span, sizeof span) != 0,
+              "gather degenerated to the contiguous-span wire bug");
+    }
+
+    /* G2: gather at production resolution for every tile shape: interior,
+     * right edge (clamped width), bottom edge (clamped height), and all
+     * four corners, each verified against an independent row-wise read of
+     * the source framebuffer. */
+    {
+        TileState ref = {0};
+        CHECK(tile_state_init(&ref, W, H), "init 3120x1440");
+        uint8_t *frame = malloc(ref.pixels_bytes);
+        CHECK(frame != NULL, "alloc frame");
+        fill(frame, W, H, 3);
+        int corners[4] = {0, TX - 1, (TY - 1) * TX, TY * TX - 1};
+        for (int c = 0; c < 4; c++) {
+            TileRect r;
+            CHECK(tile_rect_for_index(&ref, corners[c], &r), "corner rect");
+            uint8_t *out = malloc((size_t)r.width * r.height * 4);
+            tile_gather_pixels(frame, W, &r, out);
+            int ok = 1;
+            for (uint32_t y = 0; y < r.height && ok; y++) {
+                for (uint32_t x = 0; x < r.width; x++) {
+                    size_t so = ((size_t)(r.y + y) * W + r.x + x) * 4;
+                    size_t dout = ((size_t)y * r.width + x) * 4;
+                    if (memcmp(frame + so, out + dout, 4) != 0) { ok = 0; break; }
+                }
+            }
+            CHECK(ok, "corner gather mismatch idx=%d (%u,%u %ux%u)",
+                  corners[c], r.x, r.y, r.width, r.height);
+            free(out);
+        }
+        for (int idx = 7; idx < ref.tile_count; idx += 113) {
+            TileRect r;
+            CHECK(tile_rect_for_index(&ref, idx, &r), "sample rect");
+            uint8_t *out = malloc((size_t)r.width * r.height * 4);
+            tile_gather_pixels(frame, W, &r, out);
+            int ok = 1;
+            for (uint32_t y = 0; y < r.height && ok; y++) {
+                for (uint32_t x = 0; x < r.width; x++) {
+                    size_t so = ((size_t)(r.y + y) * W + r.x + x) * 4;
+                    size_t dout = ((size_t)y * r.width + x) * 4;
+                    if (memcmp(frame + so, out + dout, 4) != 0) { ok = 0; break; }
+                }
+            }
+            CHECK(ok, "sample gather mismatch idx=%d", idx);
+            free(out);
+        }
+        /* A full-width rectangle is contiguous: gather must reproduce the
+         * framebuffer byte-for-byte (full-frame transaction semantics). */
+        TileRect full = rect(0, 0, W, H);
+        uint8_t *out = malloc(ref.pixels_bytes);
+        tile_gather_pixels(frame, W, &full, out);
+        CHECK(memcmp(out, frame, ref.pixels_bytes) == 0,
+              "full-frame gather differs from contiguous framebuffer");
+        free(out);
+        free(frame);
+        tile_state_free(&ref);
+    }
+
     printf("test_tiles: %d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }

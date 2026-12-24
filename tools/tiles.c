@@ -78,3 +78,14 @@ int tile_diff_count(const TileState *reference,
     if (changed_pixels) *changed_pixels = pixels;
     return count;
 }
+
+void tile_gather_pixels(const uint8_t *pixels, int fb_width,
+                        const TileRect *rect, uint8_t *out) {
+    if (!pixels || !rect || !out || fb_width <= 0) return;
+    for (uint32_t y = 0; y < rect->height; y++) {
+        memcpy(out + (size_t)y * rect->width * 4,
+               pixels + ((size_t)(rect->y + y) * (size_t)fb_width +
+                         rect->x) * 4,
+               (size_t)rect->width * 4);
+    }
+}

@@ -37,4 +37,20 @@ int tile_diff_count(const TileState *reference,
                     TileRect *rects, int max_rects,
                     uint64_t *changed_pixels);
 
+/* Copy the pixels of `rect` out of a strided BGRA8888 framebuffer into a
+ * tightly packed row-major buffer (row stride = rect->width * 4).
+ *
+ * The wire protocol (protocol.h) defines a rectangle update payload as the
+ * packed rows of the rectangle. A rectangle inside a framebuffer whose
+ * width exceeds the rectangle width is NOT contiguous in memory, so
+ * senders MUST gather each rectangle through this function before putting
+ * it on the wire. Passing `pixels + ((y * fb_width) + x) * 4` with
+ * length width*height*4 transmits a contiguous raster span that bleeds
+ * across framebuffer rows instead of the tile.
+ *
+ * `pixels`: source framebuffer, row stride fb_width * 4 bytes.
+ * `out`:    destination buffer, at least rect->width * rect->height * 4. */
+void tile_gather_pixels(const uint8_t *pixels, int fb_width,
+                        const TileRect *rect, uint8_t *out);
+
 #endif

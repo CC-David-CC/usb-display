@@ -251,8 +251,16 @@ class ClientReceiver:
         check((fw, fh) == (W, H), f"frame dimensions {(fw, fh)}")
         check(0 <= x and 0 <= y and x + w <= fw and y + h <= fh,
               f"rectangle out of bounds ({x},{y},{w},{h})")
-        off = (y * W + x) * 4
-        self.staging[off:off + len(m["payload"])] = m["payload"]
+        # The wire payload is tightly packed rows of the rectangle
+        # (protocol.h). Applying it to the strided persistent framebuffer
+        # must scatter row by row, exactly as the Android receiver does;
+        # a contiguous write only lands correctly for full-width
+        # rectangles and silently corrupts every partial rectangle.
+        w4 = m["width"] * 4
+        payload = m["payload"]
+        for row in range(m["height"]):
+            dst = ((y + row) * W + x) * 4
+            self.staging[dst:dst + w4] = payload[row * w4:(row + 1) * w4]
         self.applied += 1
         self.received_count += 1
 

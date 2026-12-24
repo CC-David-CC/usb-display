@@ -6,6 +6,20 @@ to a second engineer who may know how to help better. It records the goal, the
 architecture, everything proven, everything broken, every measurement, every
 trap, and the open questions.
 
+> **UPDATE 2026-12-24 (later session): the drag-load defect is ROOT-CAUSED.**
+> Section 7's localization to "host capture path under XLibre repaint load"
+> is **superseded**. The capture-coherence investigation found no
+> mixed-generation captures, and the E1.1 hash-drag test then proved the
+> corruption is a **sender-side wire-format bug**: dirty tiles were
+> transmitted as contiguous raster spans instead of packed tile rows
+> (strided-framebuffer bug; full frames were unaffected, which is why every
+> full-frame test passed). Fixed via `tile_gather_pixels()`; verified
+> byte-exact client reconstruction for incremental transactions.
+> See **`docs/tile-stride-root-cause.md`** for the full evidence chain
+> (sliver-hash verification, per-tile fresh/stale maps, post-fix test
+> results) and the production restart state (sender PID 39449 on port
+> 37373, fixed binary).
+
 **No APK is included in this handoff, deliberately.** The current receiver
 build exhibits the drag-load artifact described in section 7 and is not
 trustworthy as a "working receiver". The receiver source is in `android/` and
@@ -24,11 +38,17 @@ Status as of this writing:
 * The extended desktop **works and is pixel-exact at quiet moments**
   (4,492,800/4,492,800 pixels exact, verified several times).
 * Static desktop: **zero transmission** (dirty-tile suppression works).
-* **Open defect:** moving windows onto the virtual display produces
+* ~~**Open defect:** moving windows onto the virtual display produces
   rectangular/striped corruption on the panel, sometimes persisting while the
-  desktop is static. Fault is localized to the **host capture path under XLibre
-  repaint load** (section 7). Transport, receiver assembly, and presentation
-  are proven lossless and atomic.
+  desktop is static.~~ **ROOT-CAUSED AND FIXED 2026-12-24** (see the update
+  block above and `docs/tile-stride-root-cause.md`): a sender-side tile
+  stride wire bug (contiguous spans instead of packed tile rows), *not* the
+  host capture path -- section 7's localization is superseded. Section 7's
+  claim that "Transport, receiver assembly, and presentation are proven
+  lossless and atomic" still held for the *transport/receiver* logic, but
+  the wire payload assembly on the sender was wrong for strided rectangles;
+  that is now fixed and regression-tested. Physical-phone re-verification of
+  tile streaming is pending.
 * Phase 2 optimizations (compression, adaptive tiling, etc.) were **not**
   started, by instruction.
 
