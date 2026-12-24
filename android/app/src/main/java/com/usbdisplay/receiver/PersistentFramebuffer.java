@@ -6,27 +6,31 @@ import android.util.Log;
 import java.nio.ByteBuffer;
 
 /**
- * E1.1 persistent reconstruction framebuffer with atomic transaction
- * publication and double-buffered presentation.
+ * E1.2 persistent reconstruction framebuffer with atomic transaction
+ * publication and three-slot presentation with a two-generation release
+ * rule (see PresentationSlots).
  *
  * Ownership model (explicit):
  *  - `reconstruction` (int[width*height]) is owned exclusively by the
  *    network thread. Rectangle payloads are decoded directly into it; no
  *    per-rectangle Bitmaps, no Canvas drawing, no per-rectangle allocation.
  *  - Presentation data is produced at exactly one moment: transaction
- *    completion. The reconstruction is copied wholesale into one of two
+ *    completion. The reconstruction is copied wholesale into one of three
  *    presentation slots via a single setPixels call.
- *  - Slot states: IDLE (available), READY (completed transaction, not yet
- *    grabbed by the renderer), DRAWING (grabbed by the renderer; the network
- *    thread must never write it). With two slots the renderer can hold at
- *    most one DRAWING slot, so a copy target always exists.
- *  - The UI thread grabs a READY slot at VSYNC (Choreographer), which
- *    atomically switches drawTarget and releases the previously drawn slot.
- *    Because the switch and the release happen under the same lock, the
- *    renderer never consumes a bitmap the network thread is modifying.
- *  - Presentation buffering is bounded: at most one READY and one DRAWING
- *    slot. A stale READY frame is recycled as the next copy target, so
- *    obsolete frames are never accumulated.
+ *  - Slot states (PresentationSlots): FREE, READY (completed transaction,
+ *    not yet grabbed), DRAWING (the bitmap the renderer is drawing now),
+ *    RENDERING (the bitmap drawn at the previous grab; the RenderThread may
+ *    still be uploading it).
+ *  - The UI thread grabs a READY slot at VSYNC (Choreographer); the grab
+ *    atomically switches drawTarget and demotes the previous DRAWING slot to
+ *    RENDERING, and frees the slot that was RENDERING (drawn two grabs ago).
+ *    The network thread may only write FREE slots, so it never touches a
+ *    bitmap the renderer drew within the last two VSYNCs — closing the race
+ *    that produced torn/rectangular artifacts during sustained updates
+ *    (window drags) and left them visible while the desktop was static.
+ *  - Presentation buffering is bounded: at most one READY slot; a stale
+ *    READY is recycled as the next write target, so obsolete frames are
+ *    recycled, never accumulated. Three slots total.
  *  - Incomplete transactions never reach this class: the assembler only
  *    calls onTransactionComplete after verifying rectangle_count and
  *    contiguous indices. On disconnect partial state is discarded and the
@@ -37,15 +41,14 @@ public final class PersistentFramebuffer implements TransactionAssembler.Sink {
 
     private final int width, height;
     private final int[] reconstruction;   /* network-thread owned */
-    private final Bitmap[] slots;         /* presentation slots */
+    private final Bitmap[] slots;         /* presentation slots (3) */
+    private final PresentationSlots policy = new PresentationSlots();
+    private final long[] slotVersion = new long[PresentationSlots.COUNT];
     /* All slot-state transitions synchronize on this instance: the network
      * thread (applyRectangle/onTransactionComplete) and the UI thread
-     * (presentAtVsync/publishedVersion) share one lock. */
+     * (presentAtVsync) share one lock. */
 
-    private int readySlot = -1;
-    private int drawingSlot = -1;
     private long publishedVersion;
-    private long readyVersion;
     private long readyCaptureNs;
 
     /* Published to the UI thread; written under `lock`, read in onDraw. */
@@ -67,7 +70,7 @@ public final class PersistentFramebuffer implements TransactionAssembler.Sink {
         this.width = width;
         this.height = height;
         this.reconstruction = new int[width * height];
-        this.slots = new Bitmap[2];
+        this.slots = new Bitmap[PresentationSlots.COUNT];
         for (int i = 0; i < slots.length; i++) {
             slots[i] = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
             slots[i].eraseColor(0xFF000000);
@@ -110,26 +113,21 @@ public final class PersistentFramebuffer implements TransactionAssembler.Sink {
         completedTransactions++;
         long start = System.nanoTime();
 
-        /* Choose a copy target:
-         *  - a stale READY slot is recycled (the renderer never draws READY);
-         *  - otherwise the non-DRAWING slot is used.
-         * With two slots the renderer holds at most one DRAWING slot, so a
-         * target always exists and presentation buffering stays bounded:
-         * obsolete frames are recycled, never accumulated. */
-        int target;
-        if (readySlot != -1) {
-            target = readySlot;
-        } else if (drawingSlot == -1) {
-            target = 0;
-        } else {
-            target = otherSlot(drawingSlot);
+        /* FREE slots only: never a slot the renderer drew in the last two
+         * grabs. Stale READY slots are recycled first, keeping presentation
+         * buffering bounded. */
+        int target = policy.allocateTarget();
+        if (target == -1) {
+            /* Unreachable with three slots and one READY at a time; counted
+             * rather than silently dropping. */
+            droppedPublications++;
+            return;
         }
-
         slots[target].setPixels(reconstruction, 0, width, 0, 0, width, height);
         presentPrepNs += System.nanoTime() - start;
-
-        readySlot = target;
-        readyVersion = ++publishedVersion;
+        long version = ++publishedVersion;
+        slotVersion[target] = version;
+        policy.markReady(target, version);
         readyCaptureNs = System.nanoTime();
     }
 
@@ -139,35 +137,25 @@ public final class PersistentFramebuffer implements TransactionAssembler.Sink {
         Log.e(TAG, "protocol error: " + reason);
     }
 
-    private int otherSlot(int slot) {
-        return slot == 0 ? 1 : 0;
-    }
-
     /* ---- Renderer side (UI thread) ---- */
 
     /**
      * Called from the Choreographer frame callback at VSYNC. Grabs the
-     * latest completed transaction, atomically switching drawTarget and
-     * releasing the previously drawn slot under the same lock.
+     * latest completed transaction and switches drawTarget under the lock;
+     * the previous DRAWING slot becomes RENDERING and the slot from two
+     * grabs ago becomes FREE for the network thread.
      *
      * @return true if a new frame was grabbed (caller should invalidate).
      */
     public synchronized boolean presentAtVsync() {
-        {
-            if (readySlot == -1) return false;
-            int grab = readySlot;
-            readySlot = -1;
-            /* Releasing the previous drawing slot happens here, together
-             * with the drawTarget switch, so the renderer can never draw a
-             * slot the network thread is about to write. */
-            drawingSlot = grab;
-            drawTarget = slots[grab];
-            drawTargetVersion = readyVersion;
-            long latency = System.nanoTime() - readyCaptureNs;
-            lastPresentLatencyNs = latency;
-            if (latency > maxPresentLatencyNs) maxPresentLatencyNs = latency;
-            return true;
-        }
+        int grab = policy.grabReady();
+        if (grab == -1) return false;
+        drawTarget = slots[grab];
+        drawTargetVersion = slotVersion[grab];
+        long latency = System.nanoTime() - readyCaptureNs;
+        lastPresentLatencyNs = latency;
+        if (latency > maxPresentLatencyNs) maxPresentLatencyNs = latency;
+        return true;
     }
 
     /** Count one distinct presented frame (called from onDraw). */

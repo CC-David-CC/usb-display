@@ -26,3 +26,4 @@ results/*.stderr
 # Python bytecode
 __pycache__/
 *.pyc
+tools/x11_move_demo

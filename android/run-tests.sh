@@ -9,5 +9,8 @@ mkdir -p "$OUT"
 javac -d "$OUT" \
     "$SRC/FrameMessage.java" \
     "$SRC/TransactionAssembler.java" \
-    "$ROOT/android/test/TransactionAssemblerTest.java"
+    "$SRC/PresentationSlots.java" \
+    "$ROOT/android/test/TransactionAssemblerTest.java" \
+    "$ROOT/android/test/PresentationSlotsTest.java"
 java -cp "$OUT" com.usbdisplay.receiver.TransactionAssemblerTest
+java -cp "$OUT" com.usbdisplay.receiver.PresentationSlotsTest
