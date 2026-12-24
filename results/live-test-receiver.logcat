@@ -1,0 +1,30 @@
+--------- beginning of main
+12-24 02:16:17.462 30620 30641 I UsbDisplay: connected to host through ADB reverse
+12-24 02:16:19.836 30620 30641 I UsbDisplay: METRIC fps=2.105 throughput_mbps=302.605 decode_ms=71.711 presentation_ms=0.028 cpu_percent=0.000 frames=5 sequence=5
+12-24 02:16:22.149 30620 30641 I UsbDisplay: METRIC fps=2.162 throughput_mbps=310.848 decode_ms=113.734 presentation_ms=0.034 cpu_percent=0.000 frames=5 sequence=10
+12-24 02:16:24.405 30620 30641 I UsbDisplay: METRIC fps=2.216 throughput_mbps=318.641 decode_ms=114.707 presentation_ms=0.036 cpu_percent=0.000 frames=5 sequence=15
+12-24 02:16:26.630 30620 30641 I UsbDisplay: METRIC fps=2.247 throughput_mbps=323.042 decode_ms=117.330 presentation_ms=0.040 cpu_percent=0.000 frames=5 sequence=20
+12-24 02:16:28.887 30620 30641 I UsbDisplay: METRIC fps=2.216 throughput_mbps=318.564 decode_ms=117.573 presentation_ms=0.033 cpu_percent=0.000 frames=5 sequence=25
+12-24 02:16:31.143 30620 30641 I UsbDisplay: METRIC fps=2.216 throughput_mbps=318.574 decode_ms=116.440 presentation_ms=0.032 cpu_percent=0.000 frames=5 sequence=30
+12-24 02:16:33.350 30620 30641 I UsbDisplay: METRIC fps=2.266 throughput_mbps=325.731 decode_ms=116.199 presentation_ms=0.032 cpu_percent=0.000 frames=5 sequence=35
+12-24 02:16:35.591 30620 30641 I UsbDisplay: METRIC fps=2.231 throughput_mbps=320.715 decode_ms=120.382 presentation_ms=0.046 cpu_percent=0.000 frames=5 sequence=40
+12-24 02:16:37.827 30620 30641 I UsbDisplay: METRIC fps=2.236 throughput_mbps=321.535 decode_ms=88.614 presentation_ms=0.030 cpu_percent=0.000 frames=5 sequence=45
+12-24 02:16:40.071 30620 30641 I UsbDisplay: METRIC fps=2.228 throughput_mbps=320.355 decode_ms=110.903 presentation_ms=0.030 cpu_percent=0.000 frames=5 sequence=50
+12-24 02:16:42.316 30620 30641 I UsbDisplay: METRIC fps=2.228 throughput_mbps=320.260 decode_ms=114.167 presentation_ms=0.029 cpu_percent=0.000 frames=5 sequence=55
+12-24 02:16:44.600 30620 30641 I UsbDisplay: METRIC fps=2.189 throughput_mbps=314.695 decode_ms=117.410 presentation_ms=0.032 cpu_percent=0.000 frames=5 sequence=60
+12-24 02:16:46.838 30620 30641 I UsbDisplay: METRIC fps=2.234 throughput_mbps=321.132 decode_ms=110.062 presentation_ms=0.042 cpu_percent=0.000 frames=5 sequence=65
+12-24 02:16:49.078 30620 30641 I UsbDisplay: METRIC fps=2.232 throughput_mbps=320.913 decode_ms=105.525 presentation_ms=0.030 cpu_percent=0.000 frames=5 sequence=70
+12-24 02:16:51.336 30620 30641 I UsbDisplay: METRIC fps=2.215 throughput_mbps=318.476 decode_ms=108.036 presentation_ms=0.031 cpu_percent=0.000 frames=5 sequence=75
+12-24 02:16:53.607 30620 30641 I UsbDisplay: METRIC fps=2.201 throughput_mbps=316.492 decode_ms=106.350 presentation_ms=0.032 cpu_percent=0.000 frames=5 sequence=80
+12-24 02:16:55.828 30620 30641 I UsbDisplay: METRIC fps=2.251 throughput_mbps=323.603 decode_ms=114.489 presentation_ms=0.034 cpu_percent=0.000 frames=5 sequence=85
+12-24 02:16:58.039 30620 30641 I UsbDisplay: METRIC fps=2.262 throughput_mbps=325.149 decode_ms=117.780 presentation_ms=0.034 cpu_percent=0.000 frames=5 sequence=90
+12-24 02:17:00.274 30620 30641 I UsbDisplay: METRIC fps=2.237 throughput_mbps=321.642 decode_ms=116.102 presentation_ms=0.045 cpu_percent=0.000 frames=5 sequence=95
+12-24 02:17:02.503 30620 30641 I UsbDisplay: METRIC fps=2.244 throughput_mbps=322.568 decode_ms=109.827 presentation_ms=0.041 cpu_percent=0.000 frames=5 sequence=100
+12-24 02:17:04.742 30620 30641 I UsbDisplay: METRIC fps=2.233 throughput_mbps=320.993 decode_ms=115.288 presentation_ms=0.029 cpu_percent=0.000 frames=5 sequence=105
+12-24 02:17:06.984 30620 30641 I UsbDisplay: METRIC fps=2.230 throughput_mbps=320.651 decode_ms=115.211 presentation_ms=0.046 cpu_percent=0.000 frames=5 sequence=110
+12-24 02:17:09.207 30620 30641 I UsbDisplay: METRIC fps=2.249 throughput_mbps=323.307 decode_ms=116.487 presentation_ms=0.034 cpu_percent=0.000 frames=5 sequence=115
+12-24 02:17:11.462 30620 30641 I UsbDisplay: METRIC fps=2.218 throughput_mbps=318.842 decode_ms=113.230 presentation_ms=0.036 cpu_percent=0.000 frames=5 sequence=120
+12-24 02:17:13.700 30620 30641 I UsbDisplay: METRIC fps=2.234 throughput_mbps=321.194 decode_ms=117.160 presentation_ms=0.035 cpu_percent=0.000 frames=5 sequence=125
+12-24 02:17:15.928 30620 30641 I UsbDisplay: METRIC fps=2.244 throughput_mbps=322.569 decode_ms=117.050 presentation_ms=0.037 cpu_percent=0.000 frames=5 sequence=130
+12-24 02:17:18.150 30620 30641 I UsbDisplay: METRIC fps=2.250 throughput_mbps=323.513 decode_ms=110.985 presentation_ms=0.037 cpu_percent=0.000 frames=5 sequence=135
+12-24 02:17:20.392 30620 30641 I UsbDisplay: METRIC fps=2.231 throughput_mbps=320.725 decode_ms=110.952 presentation_ms=0.033 cpu_percent=0.000 frames=5 sequence=140
