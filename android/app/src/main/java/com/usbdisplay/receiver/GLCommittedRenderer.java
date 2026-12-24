@@ -73,6 +73,7 @@ public final class GLCommittedRenderer implements GLSurfaceView.Renderer {
 
     @Override
     public void onSurfaceCreated(GL10 gl, EGLConfig config) {
+        Log.i(TAG, "onSurfaceCreated");
         GLES20.glDisable(GLES20.GL_DEPTH_TEST);
         program = buildProgram();
         aPos = GLES20.glGetAttribLocation(program, "aPos");
@@ -99,13 +100,14 @@ public final class GLCommittedRenderer implements GLSurfaceView.Renderer {
 
     @Override
     public void onSurfaceChanged(GL10 gl, int w, int h) {
+        Log.i(TAG, "onSurfaceChanged " + w + "x" + h);
         GLES20.glViewport(0, 0, w, h);
     }
 
     @Override
     public void onDrawFrame(GL10 gl) {
         staging.clear();
-        CommittedFrame.Batch batch = frame.takeAndSnapshot(staging);
+        final CommittedFrame.Batch batch = frame.takeAndSnapshot(staging);
         if (batch != null) {
             staging.position(0);
             int pos = 0;
@@ -148,6 +150,14 @@ public final class GLCommittedRenderer implements GLSurfaceView.Renderer {
         GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, 6);
         GLES20.glDisableVertexAttribArray(aPos);
         GLES20.glDisableVertexAttribArray(aTex);
+        if (diag && batch != null) {
+            /* Logged after the draw so it brackets the swap that
+             * GLSurfaceView performs when onDrawFrame returns. */
+            Log.i(TAG, String.format(
+                    "PRESENTED gen=%d rects=%d t_ns=%d",
+                    batch.generation, batch.rects.length,
+                    System.nanoTime()));
+        }
     }
 
     public long presentedGeneration() { return presentedGen; }

@@ -7,6 +7,8 @@ import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.Rect;
 import android.opengl.GLSurfaceView;
+import android.content.res.Configuration;
+import android.graphics.Point;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -179,6 +181,14 @@ public final class ReceiverActivity extends Activity {
             setContentView(view);
         }
         hideSystemUi();
+        /* Device-independent startup log: the panel's native size, so
+         * every verification report states the real resolution of
+         * whichever phone is attached (never an assumption). */
+        Point realSize = new Point();
+        getWindowManager().getDefaultDisplay().getRealSize(realSize);
+        Log.i(TAG, "starting; display real size=" + realSize.x + "x"
+                + realSize.y + " orientation="
+                + getResources().getConfiguration().orientation);
 
         metricsHandler = new Handler(Looper.getMainLooper());
         metricStartNs = System.nanoTime();
@@ -208,7 +218,26 @@ public final class ReceiverActivity extends Activity {
         if (hasFocus) hideSystemUi();
     }
 
+    /** Connection supervisor: reconnects forever while the activity is
+     *  alive. A dropped cable, a sender restart, or an adb reverse blip
+     *  must never require restarting the app. The sender invalidates its
+     *  reference on disconnect, so the first transaction after a
+     *  reconnect is always a complete full frame. */
     private void receiveLoop() {
+        while (running) {
+            receiveOnce();
+            if (!running) break;
+            Log.i(TAG, "host connection lost; reconnecting in 2s");
+            try {
+                Thread.sleep(2000);
+            } catch (InterruptedException e) {
+                break;
+            }
+        }
+        Log.i(TAG, "receiver thread exiting");
+    }
+
+    private void receiveOnce() {
         try (Socket socket = new Socket()) {
             socket.connect(new InetSocketAddress("127.0.0.1", PORT), 10000);
             socket.setTcpNoDelay(true);
@@ -257,13 +286,26 @@ public final class ReceiverActivity extends Activity {
         } catch (EOFException e) {
             Log.i(TAG, "host closed the stream");
         } catch (IOException e) {
-            if (running) Log.e(TAG, "receiver stopped", e);
+            if (running) Log.w(TAG, "connection failed; will retry", e);
         } finally {
             /* Discard any partial transaction; a reconnect requires a
              * complete full-frame resynchronization. */
             assembler.connectionEnded();
-            Log.i(TAG, "receiver thread exiting");
         }
+    }
+
+    /* Display configuration changes (rotation, resize, density) must not
+     * strand the presentation surface: log the new native geometry and
+     * poke the GL renderer so a lost/ resized surface is rebuilt and
+     * re-uploaded rather than left showing stale or black content. */
+    @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        Point real = new Point();
+        getWindowManager().getDefaultDisplay().getRealSize(real);
+        Log.i(TAG, "configuration changed; display real size="
+                + real.x + "x" + real.y);
+        if (glView != null) glView.requestRender();
     }
 
     private void resetMetricBase() {
