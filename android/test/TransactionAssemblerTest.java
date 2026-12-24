@@ -66,7 +66,8 @@ public final class TransactionAssemblerTest {
         }
 
         @Override
-        public void onTransactionComplete(long transactionId, int rectangleCount) {
+        public void onTransactionComplete(long transactionId, int rectangleCount,
+                                          boolean fullFrame) {
             completes++;
             events.add("complete:" + transactionId + ":" + rectangleCount);
             visible = staging.clone(); /* the only visibility point */

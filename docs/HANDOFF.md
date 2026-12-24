@@ -347,3 +347,33 @@ drag-load artifact. Receiver source + build script remain in the repo.
 6. Metrics audit item: receiver-vs-sender counter discrepancy (7.2).
 
 End of handoff.
+
+---
+
+## 13. Capture coherence investigation (later same day; see docs/capture-coherence.md)
+
+A deterministic, capture-only harness (`tools/cap_harness.c`) was built to
+test capture coherence independently of transport and Android: a
+full-virtual-region window repainted once per generation with a single
+atomic `XPutImage`, per-pixel generation-encoded content, immediate +
+settled captures, optional compositor load, and an ownership-immutability
+probe. Experiment matrix (5 mechanisms x load on/off x 16 generations):
+**every mechanism returned internally coherent frames (0 mixed, 0 unknown)
+with immutable retained backing stores.** The "XShmGetImage races the server"
+hypothesis is therefore not supported; the earlier triage divergence is
+re-interpreted as a measurement timing artifact. The user-observed drag-load
+artifacts remain unresolved as to root cause and are NOT reproduced by the
+harness.
+
+DRM/KMS writeback was investigated and is **not available** on this stack:
+the VKMS writeback connector (card1 id 47, type 18) exists but exposes no
+`CRTC_ID`/`WRITEBACK_FB_ID` properties. No explicit completed-frame boundary
+exists on this stack (XPresent flips are per-window); the recommendation is
+to keep MIT-SHM capture with its caller-owned immutable-buffer contract, add
+no timing/sync heuristics, and use the harness + a new end-to-end exact-hash
+verification (sender `--hash-captures` CAPHASH/TX lines vs receiver
+FRAMESYNC reconstruction hashes on full-frame transactions) as the invariant
+gates. The hash verification is implemented and unit-tested; its on-device
+comparison run is pending the phone's return (it disconnected twice today).
+A sender with `--hash-captures --resync-seconds 2` is running and waiting
+for a client.

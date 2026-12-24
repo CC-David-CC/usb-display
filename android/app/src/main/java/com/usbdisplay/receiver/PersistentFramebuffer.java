@@ -114,7 +114,9 @@ public final class PersistentFramebuffer implements TransactionAssembler.Sink {
     }
 
     @Override
-    public synchronized void onTransactionComplete(long transactionId, int rectangleCount) {
+    public synchronized void onTransactionComplete(long transactionId,
+                                                    int rectangleCount,
+                                                    boolean fullFrame) {
         completedTransactions++;
         long start = System.nanoTime();
 
@@ -162,6 +164,25 @@ public final class PersistentFramebuffer implements TransactionAssembler.Sink {
         lastPresentLatencyNs = latency;
         if (latency > maxPresentLatencyNs) maxPresentLatencyNs = latency;
         return true;
+    }
+
+    /**
+     * FNV-1a 64 over the reconstruction in the sender's wire byte order
+     * (B, G, R, 0xff per pixel), so host capture hashes and receiver
+     * reconstruction hashes compare exactly. Only called for full-frame
+     * transactions, where the reconstruction must equal one capture
+     * generation byte-for-byte.
+     */
+    public synchronized long frameHash() {
+        long h = 0xcbf29ce484222325L;
+        for (int i = 0; i < reconstruction.length; i++) {
+            int p = reconstruction[i];
+            h = (h ^ (p & 0xff)) * 0x100000001b3L;          /* B */
+            h = (h ^ ((p >> 8) & 0xff)) * 0x100000001b3L;   /* G */
+            h = (h ^ ((p >> 16) & 0xff)) * 0x100000001b3L;  /* R */
+            h = (h ^ 0xff) * 0x100000001b3L;                /* A */
+        }
+        return h;
     }
 
     /** Count one distinct presented frame (called from onDraw). */

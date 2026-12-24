@@ -94,8 +94,16 @@ public final class ReceiverActivity extends Activity {
             }
 
             @Override
-            public void onTransactionComplete(long transactionId, int rectangleCount) {
-                framebuffer.onTransactionComplete(transactionId, rectangleCount);
+            public void onTransactionComplete(long transactionId,
+                                              int rectangleCount,
+                                              boolean fullFrame) {
+                framebuffer.onTransactionComplete(transactionId, rectangleCount,
+                                                  fullFrame);
+                if (fullFrame) {
+                    Log.i(TAG, String.format(
+                            "FRAMESYNC tx=%d hash=%016x", transactionId,
+                            framebuffer.frameHash()));
+                }
                 /* Schedule presentation at the next VSYNC. Choreographer
                  * coalesces duplicate posts of the same callback, so a
                  * burst of completions presents only the latest state.

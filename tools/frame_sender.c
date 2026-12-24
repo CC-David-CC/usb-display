@@ -19,6 +19,18 @@
 #include <time.h>
 #include <unistd.h>
 
+/* FNV-1a 64-bit hash, identical implementation to the Android receiver's
+ * FRAMESYNC logging so host capture generations and receiver reconstruction
+ * frames can be compared exactly. */
+static uint64_t fnv1a64(const uint8_t *data, size_t len) {
+    uint64_t h = 0xcbf29ce484222325ull;
+    for (size_t i = 0; i < len; i++) {
+        h ^= (uint64_t)data[i];
+        h *= 0x100000001b3ull;
+    }
+    return h;
+}
+
 static void put_u32(uint8_t *p, uint32_t value) {
     p[0] = (uint8_t)(value >> 24);
     p[1] = (uint8_t)(value >> 16);
@@ -215,6 +227,7 @@ int main(int argc, char **argv) {
     int tile_mode = 0;
     int verify_attempts = 0;
     double resync_seconds = 0;
+    int hash_captures = 0;
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--port") == 0 && i + 1 < argc) port = atoi(argv[++i]);
         else if (strcmp(argv[i], "--fps") == 0 && i + 1 < argc) requested_fps = atoi(argv[++i]);
@@ -231,6 +244,9 @@ int main(int argc, char **argv) {
         }
         else if (strcmp(argv[i], "--resync-seconds") == 0 && i + 1 < argc) {
             resync_seconds = atof(argv[++i]);
+        }
+        else if (strcmp(argv[i], "--hash-captures") == 0) {
+            hash_captures = 1;
         }
         else if (strcmp(argv[i], "--help") == 0) { usage(argv[0]); return 0; }
         else { usage(argv[0]); return 2; }
@@ -377,6 +393,13 @@ int main(int argc, char **argv) {
             break;
         }
         captures++;
+        if (hash_captures) {
+            fprintf(stderr, "CAPHASH seq=%llu hash=%016llx\n",
+                    (unsigned long long)captures,
+                    (unsigned long long)fnv1a64(framebuffer.pixels,
+                                                (size_t)framebuffer.width *
+                                                framebuffer.height * 4));
+        }
         capture_sum += (double)timing.capture_ns / 1000000.0;
         convert_sum += (double)timing.convert_ns / 1000000.0;
 
@@ -407,6 +430,17 @@ int main(int argc, char **argv) {
                     memcpy(reference.pixels, framebuffer.pixels, reference.pixels_bytes);
                     reference.valid = 1;
                     last_resync_ns = framebuffer_monotonic_ns();
+                }
+                if (hash_captures) {
+                    fprintf(stderr,
+                            "TX tx=%llu seq=%llu kind=full rects=1 "
+                            "hash=%016llx\n",
+                            (unsigned long long)tx,
+                            (unsigned long long)sequence,
+                            (unsigned long long)fnv1a64(
+                                framebuffer.pixels,
+                                (size_t)framebuffer.width *
+                                framebuffer.height * 4));
                 }
                 send_result = send_tx_end(client, &framebuffer, &sequence,
                                           tx, 1,
@@ -471,6 +505,18 @@ int main(int argc, char **argv) {
                 }
                 changed_tiles_total += (uint64_t)diff;
                 changed_pixels_total += changed_pixels;
+                if (hash_captures) {
+                    fprintf(stderr,
+                            "TX tx=%llu seq=%llu kind=tiles rects=%d "
+                            "hash=%016llx\n",
+                            (unsigned long long)tx,
+                            (unsigned long long)sequence,
+                            sent_tiles,
+                            (unsigned long long)fnv1a64(
+                                framebuffer.pixels,
+                                (size_t)framebuffer.width *
+                                framebuffer.height * 4));
+                }
                 if (send_result == 0) {
                     /* Transaction completion marker: the receiver may now
                      * present the transaction atomically. */

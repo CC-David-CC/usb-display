@@ -19,7 +19,8 @@ package com.usbdisplay.receiver;
 public final class TransactionAssembler {
     public interface Sink {
         void applyRectangle(FrameMessage message);
-        void onTransactionComplete(long transactionId, int rectangleCount);
+        void onTransactionComplete(long transactionId, int rectangleCount,
+                                   boolean fullFrame);
         void onProtocolError(String reason);
     }
 
@@ -29,6 +30,7 @@ public final class TransactionAssembler {
     private boolean firstOfConnection = true;
     private boolean fatal;
     private long activeTransaction = -1;
+    private boolean activeFullFrame;
     private int expectedCount;
     private int receivedCount;
     private long lastTransactionId;
@@ -103,6 +105,7 @@ public final class TransactionAssembler {
                 return;
             }
             activeTransaction = m.transactionId;
+            activeFullFrame = m.isFullFrameRectangle();
             expectedCount = m.rectangleCount;
             receivedCount = 0;
         }
@@ -132,11 +135,13 @@ public final class TransactionAssembler {
         }
         long tx = activeTransaction;
         int count = expectedCount;
+        boolean fullFrame = activeFullFrame;
         activeTransaction = -1;
+        activeFullFrame = false;
         expectedCount = 0;
         receivedCount = 0;
         lastTransactionId = tx;
-        sink.onTransactionComplete(tx, count);
+        sink.onTransactionComplete(tx, count, fullFrame);
     }
 
     private void error(String reason) {
