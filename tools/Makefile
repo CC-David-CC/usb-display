@@ -1,6 +1,6 @@
 CC ?= cc
 CFLAGS ?= -O2 -Wall -Wextra -std=gnu11
-LDLIBS = -lX11 -lXext
+LDLIBS = -lX11 -lXext -lXfixes
 all: x11_capture frame_sender
 x11_capture: x11_capture.c framebuffer.c framebuffer.h
 	$(CC) $(CFLAGS) x11_capture.c framebuffer.c -o $@ $(LDLIBS)

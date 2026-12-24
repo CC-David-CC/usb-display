@@ -27,6 +27,8 @@ typedef struct {
     /* Tightly packed BGRA8888 bytes, suitable for the wire format. */
     uint8_t *pixels;
     int fast_path;
+    /* XFIXES extension availability (pointer compositing). */
+    int fixes;
 } Framebuffer;
 
 int framebuffer_open(Framebuffer *framebuffer, int x, int y, int width, int height);

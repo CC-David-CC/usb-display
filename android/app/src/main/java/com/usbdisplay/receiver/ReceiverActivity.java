@@ -6,6 +6,7 @@ import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.Rect;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Process;
 import android.util.Log;
@@ -45,6 +46,16 @@ public final class ReceiverActivity extends Activity {
                 | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN);
         getWindow().setStatusBarColor(Color.BLACK);
         getWindow().setNavigationBarColor(Color.BLACK);
+        // Extend under the punch-hole cutout so the window covers the full
+        // panel. Without this the OS insets the window past the cutout
+        // (128 px dead bar in landscape) and the bitmap is scaled and
+        // letterboxed instead of mapping 1:1 to the screen.
+        if (Build.VERSION.SDK_INT >= 28) {
+            WindowManager.LayoutParams lp = getWindow().getAttributes();
+            lp.layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
+            getWindow().setAttributes(lp);
+        }
         framebuffer = new PersistentFramebuffer(FRAME_WIDTH, FRAME_HEIGHT);
         view = new FrameView(this);
         setContentView(view);
