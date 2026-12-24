@@ -1,0 +1,15 @@
+{
+  "region": {"x": 3240, "y": 0, "width": 3120, "height": 1440},
+  "image": {"width": 3120, "height": 1440, "bytes_per_line": 12480, "bits_per_pixel": 32},
+  "capture_ms": 37.854767,
+  "convert_ms": 24.827402,
+  "transport": "MIT-SHM",
+  "samples": [
+    {"x": 0, "y": 0, "rgba": [53, 106, 140, 255]},
+    {"x": 1560, "y": 720, "rgba": [0, 0, 0, 255]},
+    {"x": 3119, "y": 1439, "rgba": [18, 91, 134, 255]},
+    {"x": 780, "y": 360, "rgba": [71, 144, 177, 255]},
+    {"x": 2340, "y": 1080, "rgba": [37, 126, 170, 255]}
+  ],
+  "ppm": "results/race-capture.ppm"
+}

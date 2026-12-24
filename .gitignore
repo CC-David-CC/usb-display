@@ -1,0 +1,22 @@
+# Downloaded investigation material and extracted source trees
+.investigation/
+
+# Android build outputs and local signing material
+android/build/
+android/*.apk
+android/*.apk.idsig
+android/debug.keystore
+
+# Compiled host binaries
+tools/x11_capture
+tools/frame_sender
+tools/x11_pattern
+tools/x11_window
+
+# Large or transient capture/benchmark artifacts
+results/*.ppm
+results/*.bin
+results/*.strace
+results/*.pid
+results/*.log
+results/*.stderr

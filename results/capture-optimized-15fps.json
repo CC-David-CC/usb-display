@@ -1,0 +1,15 @@
+{
+  "region": {"x": 3240, "y": 0, "width": 3120, "height": 1440},
+  "requested_fps": 15,
+  "duration_seconds": 2.017264,
+  "frames": 27,
+  "achieved_fps": 13.384467,
+  "throughput_mbps": 1924.279444,
+  "capture_ms": {"mean": 31.196873, "median": 23.004268, "p95": 62.112713, "max": 95.139280},
+  "convert_ms": {"mean": 9.369741, "median": 8.008429, "p95": 15.552158, "max": 16.717606},
+  "frame_interval_ms": {"mean": 73.401542, "median": 66.701176, "p95": 135.898090},
+  "process_cpu_percent": 12.696257,
+  "system_cpu_percent": 11.056511,
+  "encoding": "none (raw RGBA8888)",
+  "transport": "MIT-SHM capture; raw RGBA framebuffer"
+}

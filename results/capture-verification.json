@@ -1,0 +1,12 @@
+{
+  "dimensions": [
+    3120,
+    1440
+  ],
+  "pixel_count": 4492800,
+  "pixel_errors": 0,
+  "first_errors": [],
+  "ppm_sha256": "88706592bbe72f4d529c8828a0a269200e3d4ce9bb2610441e29818ba3839b6b",
+  "png_sha256": "3ab0e37ecff0ac46a867949c434c22a315b9faad9a3cb99f6c27a45714ec4435",
+  "pattern": "R=x*255/(width-1), G=y*255/(height-1), B=checkerboard(120px)"
+}
