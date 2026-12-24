@@ -1,6 +1,7 @@
 #define _GNU_SOURCE
 #include "framebuffer.h"
 #include "protocol.h"
+#include "preflight.h"
 
 #include <arpa/inet.h>
 #include <errno.h>
@@ -154,6 +155,11 @@ int main(int argc, char **argv) {
         perror("bind"); close(server); return 1;
     }
     if (listen(server, 1) != 0) { perror("listen"); close(server); return 1; }
+    /* Fail closed before capture or transmission. This never loads modules. */
+    if (preflight_check() != 0) {
+        close(server);
+        return 1;
+    }
     fprintf(stderr, "listening on 127.0.0.1:%d; ADB reverse must forward device localhost:%d to this port\n",
             port, port);
 

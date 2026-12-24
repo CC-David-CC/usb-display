@@ -10,6 +10,7 @@ android/debug.keystore
 # Compiled host binaries
 tools/x11_capture
 tools/frame_sender
+tools/preflight
 tools/x11_pattern
 tools/x11_window
 

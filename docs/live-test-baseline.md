@@ -111,8 +111,8 @@ the stream stops. Do not unload vkms or restart XLibre.
 2. Receiver connects once per activity start; no reconnect on sender restart.
 3. Decode+apply ~115 ms/frame on phone (18 MB copy into persistent bitmap);
    optimize via partial rectangle updates (architecture already supports it).
-4. XLibre hotplug crash recorded separately as a lifecycle reliability issue;
-   not triggered during this test.
+4. XLibre hotplug crash recorded in `docs/lifecycle-safety.md`; not triggered
+   during this test.
 
 ## Addendum 2026-12-24 (late): pointer visibility and phone window geometry
 
