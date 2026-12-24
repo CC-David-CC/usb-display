@@ -27,9 +27,18 @@ package com.usbdisplay.receiver;
  * Invariants (enforced and unit-tested):
  *  - allocateTarget() never returns a DRAWING or RENDERING slot.
  *  - A slot is recycled as a write target only after two grabs since it was
- *    DRAWING.
+ *    DRAWING *and* after a minimum reuse time has elapsed since it was
+ *    grabbed. The time bound covers RenderThread upload backlog longer than
+ *    two grabs (every present uploads a full 3120x1440 bitmap; under
+ *    sustained update load the renderer can fall arbitrarily far behind,
+ *    and writing into a slot the GPU still has queued corrupts the
+ *    presented frame).
  *  - At most one READY slot exists; stale READY slots are recycled, so
  *    presentation buffering stays bounded (<= 3 slots in flight).
+ *  - allocateTarget() returns -1 when no slot is eligible (no READY and no
+ *    FREE slot past the reuse bound); the caller counts a dropped
+ *    publication. The next completed transaction publishes the (always
+ *    current) reconstruction, so this is bounded and self-healing.
  *  - grabReady() returns -1 when no completed transaction is pending.
  */
 public final class PresentationSlots {
@@ -40,6 +49,8 @@ public final class PresentationSlots {
     public static final int COUNT = 3;
 
     private final int[] state = new int[COUNT];
+    /* Wall-clock (System.nanoTime) time of each slot's last grab; 0 = never. */
+    private final long[] lastGrabNs = new long[COUNT];
     private int readySlot = -1;
     private int drawingSlot = -1;
     private int renderingSlot = -1;
@@ -60,7 +71,7 @@ public final class PresentationSlots {
      * Returns -1 only if no slot is available (impossible with COUNT=3 and
      * at most one READY outstanding, but checked for safety).
      */
-    public int allocateTarget() {
+    public int allocateTarget(long nowNs, long minReuseNs) {
         if (readySlot != -1) {
             int t = readySlot;
             state[t] = STATE_READY;
@@ -68,9 +79,13 @@ public final class PresentationSlots {
             return t;
         }
         for (int i = 0; i < COUNT; i++) {
-            if (state[i] == STATE_FREE) {
-                return i;
+            if (state[i] != STATE_FREE) {
+                continue;
             }
+            if (lastGrabNs[i] != 0 && nowNs - lastGrabNs[i] < minReuseNs) {
+                continue; /* GPU may still have this slot queued for upload */
+            }
+            return i;
         }
         return -1;
     }
@@ -87,10 +102,11 @@ public final class PresentationSlots {
      * grabs ago) becomes FREE and available for the network thread.
      * Returns the grabbed slot, or -1 if nothing is pending.
      */
-    public int grabReady() {
+    public int grabReady(long nowNs) {
         if (readySlot == -1) return -1;
         int grab = readySlot;
         readySlot = -1;
+        lastGrabNs[grab] = nowNs;
         if (renderingSlot != -1) {
             state[renderingSlot] = STATE_FREE;
         }
@@ -105,7 +121,10 @@ public final class PresentationSlots {
 
     /** Renderer thread: window destroyed / activity stopping. */
     public void reset() {
-        for (int i = 0; i < COUNT; i++) state[i] = STATE_FREE;
+        for (int i = 0; i < COUNT; i++) {
+            state[i] = STATE_FREE;
+            lastGrabNs[i] = 0;
+        }
         readySlot = -1;
         drawingSlot = -1;
         renderingSlot = -1;

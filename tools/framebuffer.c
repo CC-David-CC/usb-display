@@ -147,6 +147,7 @@ int framebuffer_open(Framebuffer *framebuffer, int x, int y, int width, int heig
     else
         perror("shmctl IPC_RMID (will retry during cleanup)");
     framebuffer->fast_path = use_fast_path(framebuffer);
+    framebuffer->vshmid = -1;
     {
         int event_base = 0, error_base = 0;
         framebuffer->fixes = XFixesQueryExtension(framebuffer->display,
@@ -222,12 +223,101 @@ static void framebuffer_composite_pointer(Framebuffer *framebuffer) {
     XFree(cursor);
 }
 
+/* Compare the tightly packed row bytes of two captured images. */
+static int images_equal(const Framebuffer *fb, XImage *a, XImage *b) {
+    size_t row_bytes = (size_t)fb->width * 4;
+    for (int y = 0; y < fb->height; y++) {
+        const char *pa = (const char *)a->data + (size_t)y * a->bytes_per_line;
+        const char *pb = (const char *)b->data + (size_t)y * b->bytes_per_line;
+        if (memcmp(pa, pb, row_bytes) != 0) return 0;
+    }
+    return 1;
+}
+
+int framebuffer_enable_verify(Framebuffer *fb, int attempts) {
+    if (attempts <= 0) return 0;
+    size_t size = (size_t)fb->image->bytes_per_line * (size_t)fb->height;
+    int shmid = shmget(IPC_PRIVATE, size, IPC_CREAT | 0600);
+    if (shmid < 0) { perror("verify shmget"); return -1; }
+    char *addr = shmat(shmid, NULL, 0);
+    if (addr == (char *)-1) {
+        perror("verify shmat");
+        shmctl(shmid, IPC_RMID, NULL);
+        return -1;
+    }
+    fb->vshm.shmid = shmid;
+    fb->vshm.shmaddr = addr;
+    fb->vshm.readOnly = False;
+    fb->vimage = XShmCreateImage(fb->display, fb->visual,
+                                 fb->image->depth, ZPixmap, addr, &fb->vshm,
+                                 (unsigned)fb->width, (unsigned)fb->height);
+    if (!fb->vimage) {
+        fprintf(stderr, "verify XShmCreateImage failed\n");
+        shmdt(addr);
+        shmctl(shmid, IPC_RMID, NULL);
+        return -1;
+    }
+    XSync(fb->display, False);
+    XErrorHandler previous = XSetErrorHandler(capture_x_error);
+    x_error_code = 0;
+    Bool queued = XShmAttach(fb->display, &fb->vshm);
+    XSync(fb->display, False);
+    XSetErrorHandler(previous);
+    (void)queued;
+    if (x_error_code) {
+        fprintf(stderr, "verify XShmAttach rejected: shmid=%d error=%d\n",
+                shmid, x_error_code);
+        XShmDetach(fb->display, &fb->vshm);
+        XSync(fb->display, False);
+        XDestroyImage(fb->vimage);
+        fb->vimage = NULL;
+        shmdt(addr);
+        shmctl(shmid, IPC_RMID, NULL);
+        return -1;
+    }
+    fb->vshmid = shmid;
+    if (shmctl(shmid, IPC_RMID, NULL) == 0) fb->vshmid = -1;
+    fb->verify_attempts = attempts;
+    fprintf(stderr, "capture verification enabled: attempts=%d\n", attempts);
+    return 0;
+}
+
 int framebuffer_capture(Framebuffer *framebuffer, FramebufferTiming *timing) {
     uint64_t start = framebuffer_monotonic_ns();
     if (!XShmGetImage(framebuffer->display, framebuffer->root, framebuffer->image,
                       framebuffer->x, framebuffer->y, AllPlanes)) {
         fprintf(stderr, "XShmGetImage failed\n");
         return -1;
+    }
+    uint32_t verify_retries = 0;
+    uint64_t verify_start = 0;
+    if (framebuffer->verify_attempts > 0) {
+        verify_start = framebuffer_monotonic_ns();
+        for (;;) {
+            if (!XShmGetImage(framebuffer->display, framebuffer->root,
+                              framebuffer->vimage, framebuffer->x,
+                              framebuffer->y, AllPlanes)) {
+                fprintf(stderr, "verify XShmGetImage failed\n");
+                return -1;
+            }
+            if (images_equal(framebuffer, framebuffer->image,
+                             framebuffer->vimage)) {
+                break;
+            }
+            verify_retries++;
+            if ((int)verify_retries >= framebuffer->verify_attempts) {
+                break; /* bounded: accept the latest capture anyway */
+            }
+            if (!XShmGetImage(framebuffer->display, framebuffer->root,
+                              framebuffer->image, framebuffer->x,
+                              framebuffer->y, AllPlanes)) {
+                fprintf(stderr, "XShmGetImage failed\n");
+                return -1;
+            }
+        }
+        framebuffer->verify_retries_total += verify_retries;
+        timing->verify_ns = framebuffer_monotonic_ns() - verify_start;
+        timing->verify_retries = verify_retries;
     }
     uint64_t captured = framebuffer_monotonic_ns();
 
@@ -262,6 +352,22 @@ int framebuffer_capture(Framebuffer *framebuffer, FramebufferTiming *timing) {
 }
 
 void framebuffer_close(Framebuffer *framebuffer) {
+    if (framebuffer->display && framebuffer->vimage) {
+        XErrorHandler previous = XSetErrorHandler(capture_x_error);
+        XShmDetach(framebuffer->display, &framebuffer->vshm);
+        XSync(framebuffer->display, False);
+        XSetErrorHandler(previous);
+        XDestroyImage(framebuffer->vimage);
+        framebuffer->vimage = NULL;
+    }
+    if (framebuffer->vshm.shmaddr && framebuffer->vshm.shmaddr != (char *)-1) {
+        shmdt(framebuffer->vshm.shmaddr);
+        framebuffer->vshm.shmaddr = NULL;
+    }
+    if (framebuffer->vshmid >= 0) {
+        shmctl(framebuffer->vshmid, IPC_RMID, NULL);
+        framebuffer->vshmid = -1;
+    }
     if (framebuffer->display && framebuffer->attached) {
         XErrorHandler previous = XSetErrorHandler(capture_x_error);
         XShmDetach(framebuffer->display, &framebuffer->shm);

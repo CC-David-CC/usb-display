@@ -213,6 +213,8 @@ int main(int argc, char **argv) {
     double requested_seconds = 0;
     uint64_t frame_limit = 0;
     int tile_mode = 0;
+    int verify_attempts = 0;
+    double resync_seconds = 0;
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--port") == 0 && i + 1 < argc) port = atoi(argv[++i]);
         else if (strcmp(argv[i], "--fps") == 0 && i + 1 < argc) requested_fps = atoi(argv[++i]);
@@ -224,10 +226,17 @@ int main(int argc, char **argv) {
             else if (strcmp(mode, "tiles") == 0) tile_mode = 1;
             else { usage(argv[0]); return 2; }
         }
+        else if (strcmp(argv[i], "--verify-capture") == 0 && i + 1 < argc) {
+            verify_attempts = atoi(argv[++i]);
+        }
+        else if (strcmp(argv[i], "--resync-seconds") == 0 && i + 1 < argc) {
+            resync_seconds = atof(argv[++i]);
+        }
         else if (strcmp(argv[i], "--help") == 0) { usage(argv[0]); return 0; }
         else { usage(argv[0]); return 2; }
     }
-    if (port <= 0 || port > 65535 || requested_fps <= 0 || requested_seconds < 0) {
+    if (port <= 0 || port > 65535 || requested_fps <= 0 || requested_seconds < 0
+        || resync_seconds < 0) {
         usage(argv[0]);
         return 2;
     }
@@ -260,6 +269,13 @@ int main(int argc, char **argv) {
         return 1;
     }
 
+    if (verify_attempts > 0 &&
+        framebuffer_enable_verify(&framebuffer, verify_attempts) != 0) {
+        framebuffer_close(&framebuffer);
+        close(server);
+        return 1;
+    }
+
     TileState reference = {0};
     if (tile_mode && !tile_state_init(&reference, framebuffer.width, framebuffer.height)) {
         fprintf(stderr, "tile reference allocation failed\n");
@@ -270,6 +286,10 @@ int main(int argc, char **argv) {
     }
 
     uint64_t start = framebuffer_monotonic_ns();
+    uint64_t last_resync_ns = start;
+    uint64_t resync_ns = resync_seconds > 0
+                       ? (uint64_t)(resync_seconds * 1000000000.0) : 0;
+    uint64_t resyncs = 0;
     uint64_t deadline = requested_seconds > 0
                       ? start + (uint64_t)(requested_seconds * 1000000000.0) : UINT64_MAX;
     uint64_t next_frame = start;
@@ -340,6 +360,15 @@ int main(int argc, char **argv) {
 
         uint64_t frame_start = framebuffer_monotonic_ns();
         if (frame_start >= deadline || (frame_limit && captures >= frame_limit)) break;
+        /* Periodic forced full-frame resynchronization: bounds any
+         * divergence between the reference and the receiver (including
+         * content anomalies in the capture path under repaint load) to one
+         * resync period, without waiting for a disconnect. */
+        if (resync_ns > 0 && tile_mode && reference.valid &&
+            frame_start - last_resync_ns >= resync_ns) {
+            reference.valid = 0;
+            resyncs++;
+        }
         FramebufferTiming timing = {0};
         uint64_t capture_realtime = framebuffer_realtime_ns();
         uint64_t capture_monotonic = framebuffer_monotonic_ns();
@@ -377,6 +406,7 @@ int main(int argc, char **argv) {
                 if (tile_mode) {
                     memcpy(reference.pixels, framebuffer.pixels, reference.pixels_bytes);
                     reference.valid = 1;
+                    last_resync_ns = framebuffer_monotonic_ns();
                 }
                 send_result = send_tx_end(client, &framebuffer, &sequence,
                                           tx, 1,
@@ -543,6 +573,11 @@ int main(int argc, char **argv) {
     printf("  \"system_cpu_percent\": %.6f,\n",
            system_cpu_percent(system_total_before, system_idle_before,
                               system_total_after, system_idle_after));
+    printf("  \"resync_seconds\": %.6f,\n", resync_seconds);
+    printf("  \"resyncs\": %llu,\n", (unsigned long long)resyncs);
+    printf("  \"verify_attempts\": %d,\n", verify_attempts);
+    printf("  \"verify_retries_total\": %llu,\n",
+           (unsigned long long)framebuffer.verify_retries_total);
     printf("  \"encoding\": \"none (raw BGRA8888)\",\n");
     printf("  \"transport\": \"ADB reverse TCP; %s\"\n",
            tile_mode ? "atomic exact dirty-tile transactions" : "atomic full-frame transactions");

@@ -38,6 +38,11 @@ import java.nio.ByteBuffer;
  */
 public final class PersistentFramebuffer implements TransactionAssembler.Sink {
     private static final String TAG = "UsbDisplay";
+    /* A freed slot is not reused for this long after its last grab: covers
+     * RenderThread upload backlog longer than two grabs. A completion that
+     * finds no eligible slot drops its publication (counted); the next
+     * completion publishes the always-current reconstruction. */
+    private static final long MIN_SLOT_REUSE_NS = 150_000_000L;
 
     private final int width, height;
     private final int[] reconstruction;   /* network-thread owned */
@@ -116,7 +121,8 @@ public final class PersistentFramebuffer implements TransactionAssembler.Sink {
         /* FREE slots only: never a slot the renderer drew in the last two
          * grabs. Stale READY slots are recycled first, keeping presentation
          * buffering bounded. */
-        int target = policy.allocateTarget();
+        int target = policy.allocateTarget(System.nanoTime(),
+                                           MIN_SLOT_REUSE_NS);
         if (target == -1) {
             /* Unreachable with three slots and one READY at a time; counted
              * rather than silently dropping. */
@@ -148,7 +154,7 @@ public final class PersistentFramebuffer implements TransactionAssembler.Sink {
      * @return true if a new frame was grabbed (caller should invalidate).
      */
     public synchronized boolean presentAtVsync() {
-        int grab = policy.grabReady();
+        int grab = policy.grabReady(System.nanoTime());
         if (grab == -1) return false;
         drawTarget = slots[grab];
         drawTargetVersion = slotVersion[grab];
