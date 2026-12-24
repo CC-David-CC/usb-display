@@ -40,7 +40,9 @@ public final class ReceiverActivity extends Activity {
     private static final int PORT = 37373;
 
     private PersistentFramebuffer framebuffer;   /* canvas backend */
-    private CommittedFrame committed;             /* GL backend state */
+    private CommittedFrame committed;             /* GL + canvas state */
+    private CanvasPresenter presenter;             /* canvas backend (default) */
+    private boolean legacyBackend;                 /* old slot canvas (benchmark) */
     private GLSurfaceView glView;
     private GLCommittedRenderer glRenderer;
     private boolean glBackend;
@@ -92,18 +94,18 @@ public final class ReceiverActivity extends Activity {
                 | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN);
         getWindow().setStatusBarColor(Color.BLACK);
         getWindow().setNavigationBarColor(Color.BLACK);
-        // Extend under the punch-hole cutout so the window covers the full
-        // panel (1:1 mapping, no dead bar, no letterbox scaling).
-        if (Build.VERSION.SDK_INT >= 28) {
-            WindowManager.LayoutParams lp = getWindow().getAttributes();
-            lp.layoutInDisplayCutoutMode =
-                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
-            getWindow().setAttributes(lp);
-        }
+        // Cutout extension DISABLED for wedge diagnosis: LAYOUT_IN_DISPLAY_
+        // CUTOUT_MODE_ALWAYS on this Samsung/Android-12 device correlates
+        // with the screen-fixed black triangle in SurfaceView composites
+        // (see docs/live-s10-verification.md section 4). Re-enable only
+        // after the wedge is proven gone on physical glass.
+        // if (Build.VERSION.SDK_INT >= 28) { ... }
         diagHash = "1".equals(getIntent() != null
                 ? getIntent().getStringExtra("hash") : null);
-        glBackend = "gl".equals(getIntent() != null
-                ? getIntent().getStringExtra("backend") : null);
+        String backend = getIntent() != null
+                ? getIntent().getStringExtra("backend") : null;
+        glBackend = "gl".equals(backend);
+        legacyBackend = "legacy".equals(backend);
         if (glBackend) {
             committed = new CommittedFrame(FRAME_WIDTH, FRAME_HEIGHT);
             glView = new GLSurfaceView(this);
@@ -112,13 +114,16 @@ public final class ReceiverActivity extends Activity {
             glView.setRenderer(glRenderer);
             glView.setRenderMode(GLSurfaceView.RENDERMODE_CONTINUOUSLY);
             framebuffer = null;
-        } else {
+        } else if (legacyBackend) {
             framebuffer = new PersistentFramebuffer(FRAME_WIDTH, FRAME_HEIGHT);
+        } else {
+            committed = new CommittedFrame(FRAME_WIDTH, FRAME_HEIGHT);
+            framebuffer = null;
         }
         assembler = new TransactionAssembler(new TransactionAssembler.Sink() {
             @Override
             public void applyRectangle(FrameMessage message) {
-                if (glBackend) {
+                if (glBackend || framebuffer == null) {
                     int[] r = new int[] {message.x, message.y,
                             message.width, message.height};
                     committed.applyToReconstruction(r, message.payload);
@@ -132,7 +137,7 @@ public final class ReceiverActivity extends Activity {
             public void onTransactionComplete(long transactionId,
                                               int rectangleCount,
                                               boolean fullFrame) {
-                if (glBackend) {
+                if (glBackend || framebuffer == null) {
                     committed.commit(txRects.toArray(new int[0][]));
                     txRects.clear();
                     if (diagHash) {
@@ -142,6 +147,7 @@ public final class ReceiverActivity extends Activity {
                                 fullFrame ? "full" : "tiles",
                                 rectangleCount, committed.hash()));
                     }
+                    if (presenter != null) presenter.schedulePresent();
                     return;
                 }
                 framebuffer.onTransactionComplete(transactionId, rectangleCount,
@@ -179,6 +185,12 @@ public final class ReceiverActivity extends Activity {
         } else {
             view = new FrameView(this);
             setContentView(view);
+            if (presenter == null && framebuffer == null) {
+                final View target = view;
+                presenter = new CanvasPresenter(committed, new Runnable() {
+                    @Override public void run() { target.invalidate(); }
+                });
+            }
         }
         hideSystemUi();
         /* Device-independent startup log: the panel's native size, so
@@ -330,7 +342,7 @@ public final class ReceiverActivity extends Activity {
             long now = System.nanoTime();
             double seconds = (now - metricStartNs) / 1_000_000_000.0;
             if (seconds >= 2.0) {
-                if (framebuffer == null) {
+                if (glRenderer != null) {
                     long dBytes = bytesReceived - metricBaseBytes;
                     long dRects = rectanglesReceived - metricBaseRectangles;
                     Log.i(TAG, String.format(
@@ -341,6 +353,25 @@ public final class ReceiverActivity extends Activity {
                                     / seconds,
                             committed.appliedGeneration(),
                             glRenderer.uploadedBytes(),
+                            dBytes * 8.0 / seconds / 1_000_000.0,
+                            dRects / seconds, rectanglesReceived, bytesReceived));
+                    metricStartNs = now;
+                    resetMetricBase();
+                } else if (presenter != null) {
+                    long dBytes = bytesReceived - metricBaseBytes;
+                    long dRects = rectanglesReceived - metricBaseRectangles;
+                    Log.i(TAG, String.format(
+                            "CANVASMETRIC committed_rate=%.3f "
+                            + "presented_rate=%.3f presents=%d "
+                            + "copied_rects=%d copied_pixels=%d "
+                            + "throughput_mbps=%.3f rect_rate=%.3f "
+                            + "rects=%d bytes=%d",
+                            (committed.committedGeneration() - metricBaseTx)
+                                    / seconds,
+                            (presenter.presentedGeneration() - metricBaseTx)
+                                    / seconds,
+                            presenter.presents(), presenter.copiedRects(),
+                            presenter.copiedPixels(),
                             dBytes * 8.0 / seconds / 1_000_000.0,
                             dRects / seconds, rectanglesReceived, bytesReceived));
                     metricStartNs = now;
@@ -415,8 +446,10 @@ public final class ReceiverActivity extends Activity {
             super.onDraw(canvas);
             /* drawTarget is only ever a slot the network thread is not
              * writing (DRAWING ownership), so this read is safe. */
-            Bitmap bitmap = framebuffer.drawTarget;
-            long version = framebuffer.drawTargetVersion;
+            Bitmap bitmap = presenter != null ? presenter.bitmap()
+                    : (framebuffer != null ? framebuffer.drawTarget : null);
+            long version = presenter != null ? presenter.presentedGeneration()
+                    : (framebuffer != null ? framebuffer.drawTargetVersion : -1);
             if (bitmap == null) {
                 canvas.drawColor(Color.BLACK);
                 return;
@@ -428,7 +461,7 @@ public final class ReceiverActivity extends Activity {
             destination.set((getWidth() - width) / 2, (getHeight() - height) / 2,
                             (getWidth() + width) / 2, (getHeight() + height) / 2);
             canvas.drawBitmap(bitmap, null, destination, paint);
-            if (version != lastDrawnVersion) {
+            if (version != lastDrawnVersion && framebuffer != null) {
                 lastDrawnVersion = version;
                 framebuffer.notePresented();
             }

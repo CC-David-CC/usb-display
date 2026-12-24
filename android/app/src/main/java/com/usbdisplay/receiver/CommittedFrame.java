@@ -159,6 +159,36 @@ public final class CommittedFrame {
         }
     }
 
+    /**
+     * Renderer thread (canvas backend): take the pending batch and copy
+     * the dirty regions' pixels from the reconstruction into a
+     * full-frame-sized `dst` AT THEIR OWN COORDINATES, under the same
+     * lock, so the copy is pixel-consistent at its generation. Returns
+     * null when nothing is pending. Unlike takeAndSnapshot (packed per
+     * rectangle for GL uploads), dst keeps the framebuffer layout so a
+     * canvas presenter can region-copy straight into a Bitmap.
+     */
+    public Batch takeAndSnapshotInts(int[] dst) {
+        synchronized (lock) {
+            if (pending.isEmpty()) return null;
+            int n = pending.size();
+            int[][] rects = pending.toArray(new int[0][]);
+            long gen = committedGen;
+            boolean full = n == 1 && rects[0][2] == width && rects[0][3] == height;
+            for (int i = 0; i < n; i++) {
+                int[] r = rects[i];
+                int rw = r[2], rh = r[3];
+                for (int y = 0; y < rh; y++) {
+                    int row = (r[1] + y) * width + r[0];
+                    System.arraycopy(recon, row, dst, row, rw);
+                }
+            }
+            pending.clear();
+            batchesTaken++;
+            return new Batch(gen, rects, full);
+        }
+    }
+
     /** Renderer thread: mark a batch fully applied. */
     public void applied(long generation) {
         synchronized (lock) {

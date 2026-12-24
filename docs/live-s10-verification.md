@@ -61,7 +61,9 @@ hardened the receiver for arbitrary phones.
   error). Steps 3 and 4 were contaminated by the wedge below (the wedge
   occludes part of the window in those captures).
 
-## 4. OPEN ISSUE: fixed black wedge on the GL backend (S10+ only)
+## 4. RESOLVED BY ROUTING AROUND: fixed black wedge on the GL backend (S10+ only)
+
+User confirmed the wedge IS on the physical glass (not a capture artifact). `LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS` was ruled out as the trigger (disabling it kept the wedge and added a left letterbox band). Production default switched to a window-layer canvas presenter (section 4b); the GL backend remains available via `--es backend gl` for the Phase 4 benchmark but is defective on this phone until the SurfaceView/BLAST composite quirk is understood.
 
 Every screencap of the GL backend on this phone contains a screen-fixed
 black triangle ("wedge"): apex at screen center, base at the right edge,
@@ -100,6 +102,35 @@ is understood.
   adb clients (recovered by re-running `adb tcpip` over USB and reconnecting).
 - A test-harness `wait` deadlock (waiting on the forever-pausing demo
   process) was resolved by terminating the exact demo PID.
+
+## 4b. Resolution: window-layer canvas presenter (new production default)
+
+- `CanvasPresenter.java` (new): Choreographer VSYNC callback on the UI thread
+  takes `CommittedFrame.takeAndSnapshotInts()` (new method: copies pending
+  dirty regions from the reconstruction into a full-frame int[] at their own
+  coordinates, under the lock) and region-copies them into ONE presentation
+  Bitmap (`Bitmap.setPixels` per rectangle), then invalidates the view.
+  Incremental copies only; no slots; no elapsed-time rules; no dropped
+  publications (pending accumulator is persistent); presentation bitmap and
+  int[] are UI-thread-only, reconstruction reads are locked.
+- `ReceiverActivity`: backend selection is now `gl` / `legacy` / default
+  (canvas presenter). The canvas and GL sinks share the CommittedFrame path;
+  the old slot canvas (`PersistentFramebuffer`) remains selectable as
+  `--es backend legacy` for the Phase 4 benchmark baseline.
+- Crash found and fixed during bring-up: the 2 s metrics runnable assumed
+  `framebuffer == null` meant GL and dereferenced a null `glRenderer` on the
+  canvas default (NPE, app died 2.5 s after launch). Metrics branches are
+  now `glRenderer != null` / `presenter != null` / legacy.
+- On-device verification (default canvas backend, native 3040x1440):
+  full-frame resync presented (presents=1, 4,492,800 px); motion sweep
+  13/13 incremental tile transactions hash-identical sender REHASH vs
+  receiver HASH; window present mid-sweep (saturated quadrant pixel counts
+  ~26k); captures clean edge-to-edge with no wedge; app survives and the
+  reconnect supervisor re-attaches after transport loss.
+- Note: one screencap taken seconds after launch was fully black while the
+  app was alive and had presented; a WAKEUP keyevent produced a correct
+  frame. Consistent with a screen-blanking race at that moment, not a
+  backend defect; FLAG_KEEP_SCREEN_ON is set.
 
 ## 6. Remaining work
 

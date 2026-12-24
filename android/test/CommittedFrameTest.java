@@ -247,6 +247,39 @@ public final class CommittedFrameTest {
             check(cf.hash() != h1, "N5 hash changes again");
         }
 
+        /* T-ints: takeAndSnapshotInts copies dirty regions at their own
+         * coordinates into a full-frame dst, clears pending, and returns
+         * null when empty (canvas presenter contract). */
+        {
+            CommittedFrame cf = new CommittedFrame(8, 4);
+            ByteBuffer pl = ByteBuffer.wrap(new byte[4 * 2 * 4]);
+            pl.order(java.nio.ByteOrder.BIG_ENDIAN);
+            int[] src = new int[] {0xff112233, 0xff445566, 0xff778899, 0xffaabbcc};
+            for (int i = 0; i < 4; i++) {
+                pl.put((byte) (src[i] & 0xff));
+                pl.put((byte) ((src[i] >> 8) & 0xff));
+                pl.put((byte) ((src[i] >> 16) & 0xff));
+                pl.put((byte) 0xff);
+            }
+            pl.flip();
+            int[] rect = {2, 1, 2, 2};
+            cf.applyToReconstruction(rect, pl);
+            cf.commit(new int[][] {rect});
+            int[] dst = new int[8 * 4];
+            CommittedFrame.Batch b = cf.takeAndSnapshotInts(dst);
+            check(b != null, "ints batch not null after commit");
+            check(b.generation == 1 && b.rects.length == 1, "ints batch gen/rects");
+            check(dst[1 * 8 + 2] == 0xff112233
+                    && dst[1 * 8 + 3] == 0xff445566
+                    && dst[2 * 8 + 2] == 0xff778899
+                    && dst[2 * 8 + 3] == 0xffaabbcc,
+                    "ints snapshot copies at own coordinates");
+            check(dst[0] == 0 && dst[8 * 4 - 1] == 0, "ints snapshot leaves rest");
+            check(cf.takeAndSnapshotInts(dst) == null, "ints snapshot null when empty");
+            cf.applied(b.generation);
+            check(cf.appliedGeneration() == 1, "ints applied gen");
+        }
+
         System.out.println("CommittedFrameTest: " + checks + " checks, "
                 + failures + " failures");
         System.exit(failures == 0 ? 0 : 1);
