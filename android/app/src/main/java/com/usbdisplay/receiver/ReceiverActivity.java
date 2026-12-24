@@ -6,6 +6,7 @@ import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.Rect;
+import android.opengl.GLSurfaceView;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -23,6 +24,7 @@ import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.util.ArrayList;
 
 /**
  * E1.1 receiver: network thread assembles transactions (never presenting
@@ -35,7 +37,14 @@ public final class ReceiverActivity extends Activity {
     private static final int FRAME_HEIGHT = 1440;
     private static final int PORT = 37373;
 
-    private PersistentFramebuffer framebuffer;
+    private PersistentFramebuffer framebuffer;   /* canvas backend */
+    private CommittedFrame committed;             /* GL backend state */
+    private GLSurfaceView glView;
+    private GLCommittedRenderer glRenderer;
+    private boolean glBackend;
+    private boolean diagHash;
+    private final ArrayList<int[]> txRects = new ArrayList<>();
+    private volatile String lastProtocolError;
     private TransactionAssembler assembler;
     private FrameView view;
     private volatile boolean running = true;
@@ -64,8 +73,11 @@ public final class ReceiverActivity extends Activity {
             new Choreographer.FrameCallback() {
         @Override
         public void doFrame(long frameTimeNanos) {
-            if (framebuffer.presentAtVsync()) {
+            if (framebuffer != null && framebuffer.presentAtVsync()) {
                 view.invalidate();
+                if (diagHash) {
+                    Log.i(TAG, "PRESENTED version=" + framebuffer.drawTargetVersion);
+                }
             }
         }
     };
@@ -86,23 +98,63 @@ public final class ReceiverActivity extends Activity {
                     WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
             getWindow().setAttributes(lp);
         }
-        framebuffer = new PersistentFramebuffer(FRAME_WIDTH, FRAME_HEIGHT);
+        diagHash = "1".equals(getIntent() != null
+                ? getIntent().getStringExtra("hash") : null);
+        glBackend = "gl".equals(getIntent() != null
+                ? getIntent().getStringExtra("backend") : null);
+        if (glBackend) {
+            committed = new CommittedFrame(FRAME_WIDTH, FRAME_HEIGHT);
+            glView = new GLSurfaceView(this);
+            glView.setEGLContextClientVersion(2);
+            glRenderer = new GLCommittedRenderer(committed, diagHash);
+            glView.setRenderer(glRenderer);
+            glView.setRenderMode(GLSurfaceView.RENDERMODE_CONTINUOUSLY);
+            framebuffer = null;
+        } else {
+            framebuffer = new PersistentFramebuffer(FRAME_WIDTH, FRAME_HEIGHT);
+        }
         assembler = new TransactionAssembler(new TransactionAssembler.Sink() {
             @Override
             public void applyRectangle(FrameMessage message) {
-                framebuffer.applyRectangle(message);
+                if (glBackend) {
+                    int[] r = new int[] {message.x, message.y,
+                            message.width, message.height};
+                    committed.applyToReconstruction(r, message.payload);
+                    txRects.add(r);
+                } else {
+                    framebuffer.applyRectangle(message);
+                }
             }
 
             @Override
             public void onTransactionComplete(long transactionId,
                                               int rectangleCount,
                                               boolean fullFrame) {
+                if (glBackend) {
+                    committed.commit(txRects.toArray(new int[0][]));
+                    txRects.clear();
+                    if (diagHash) {
+                        Log.i(TAG, String.format(
+                                "HASH tx=%d kind=%s rects=%d hash=%016x",
+                                transactionId,
+                                fullFrame ? "full" : "tiles",
+                                rectangleCount, committed.hash()));
+                    }
+                    return;
+                }
                 framebuffer.onTransactionComplete(transactionId, rectangleCount,
                                                   fullFrame);
                 if (fullFrame) {
                     Log.i(TAG, String.format(
                             "FRAMESYNC tx=%d hash=%016x", transactionId,
                             framebuffer.frameHash()));
+                }
+                if (diagHash) {
+                    Log.i(TAG, String.format(
+                            "HASH tx=%d kind=%s rects=%d hash=%016x",
+                            transactionId,
+                            fullFrame ? "full" : "tiles",
+                            rectangleCount, framebuffer.frameHash()));
                 }
                 /* Schedule presentation at the next VSYNC. Choreographer
                  * coalesces duplicate posts of the same callback, so a
@@ -114,11 +166,18 @@ public final class ReceiverActivity extends Activity {
 
             @Override
             public void onProtocolError(String reason) {
-                framebuffer.onProtocolError(reason);
+                lastProtocolError = reason;
+                if (framebuffer != null) framebuffer.onProtocolError(reason);
+                Log.e(TAG, "protocol error: " + reason);
             }
         });
-        view = new FrameView(this);
-        setContentView(view);
+        if (glBackend) {
+            view = null;
+            setContentView(glView);
+        } else {
+            view = new FrameView(this);
+            setContentView(view);
+        }
         hideSystemUi();
 
         metricsHandler = new Handler(Looper.getMainLooper());
@@ -188,9 +247,9 @@ public final class ReceiverActivity extends Activity {
                     rectanglesReceived++;
                 }
                 assembler.feed(message);
-                if (framebuffer.lastProtocolError != null) {
+                if (lastProtocolError != null) {
                     Log.e(TAG, "protocol error; closing connection: "
-                            + framebuffer.lastProtocolError);
+                            + lastProtocolError);
                     break;
                 }
                 bytesReceived += FrameMessage.HEADER_SIZE + (int) message.payloadBytes;
@@ -208,6 +267,12 @@ public final class ReceiverActivity extends Activity {
     }
 
     private void resetMetricBase() {
+        if (framebuffer == null) {
+            metricBaseTx = committed.committedGeneration();
+            metricBaseBytes = bytesReceived;
+            metricBaseRectangles = rectanglesReceived;
+            return;
+        }
         metricBaseTx = framebuffer.completedTransactions();
         metricBasePresented = framebuffer.presentedFrames();
         metricBaseDecodeNs = framebuffer.decodeNs;
@@ -223,6 +288,22 @@ public final class ReceiverActivity extends Activity {
             long now = System.nanoTime();
             double seconds = (now - metricStartNs) / 1_000_000_000.0;
             if (seconds >= 2.0) {
+                if (framebuffer == null) {
+                    long dBytes = bytesReceived - metricBaseBytes;
+                    long dRects = rectanglesReceived - metricBaseRectangles;
+                    Log.i(TAG, String.format(
+                            "GLMETRIC committed_rate=%.3f applied=%d "
+                            + "uploaded_bytes=%d throughput_mbps=%.3f "
+                            + "rect_rate=%.3f rects=%d bytes=%d",
+                            (committed.committedGeneration() - metricBaseTx)
+                                    / seconds,
+                            committed.appliedGeneration(),
+                            glRenderer.uploadedBytes(),
+                            dBytes * 8.0 / seconds / 1_000_000.0,
+                            dRects / seconds, rectanglesReceived, bytesReceived));
+                    metricStartNs = now;
+                    resetMetricBase();
+                } else {
                 long dTx = framebuffer.completedTransactions() - metricBaseTx;
                 long dPresented = framebuffer.presentedFrames() - metricBasePresented;
                 long dDecode = framebuffer.decodeNs - metricBaseDecodeNs;
@@ -246,12 +327,25 @@ public final class ReceiverActivity extends Activity {
                         framebuffer.completedTransactions(),
                         framebuffer.presentedFrames(),
                         rectanglesReceived, bytesReceived));
+                }
                 metricStartNs = now;
                 resetMetricBase();
             }
             metricsHandler.postDelayed(this, 250);
         }
     };
+
+    @Override
+    protected void onPause() {
+        if (glView != null) glView.onPause();
+        super.onPause();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (glView != null) glView.onResume();
+    }
 
     @Override
     protected void onDestroy() {

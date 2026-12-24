@@ -11,6 +11,9 @@ javac -d "$OUT" \
     "$SRC/TransactionAssembler.java" \
     "$SRC/PresentationSlots.java" \
     "$ROOT/android/test/TransactionAssemblerTest.java" \
-    "$ROOT/android/test/PresentationSlotsTest.java"
+    "$ROOT/android/test/PresentationSlotsTest.java" \
+    "$SRC/CommittedFrame.java" \
+    "$ROOT/android/test/CommittedFrameTest.java"
 java -cp "$OUT" com.usbdisplay.receiver.TransactionAssemblerTest
 java -cp "$OUT" com.usbdisplay.receiver.PresentationSlotsTest
+java -cp "$OUT" com.usbdisplay.receiver.CommittedFrameTest
