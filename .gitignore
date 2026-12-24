@@ -11,6 +11,7 @@ android/debug.keystore
 tools/x11_capture
 tools/frame_sender
 tools/preflight
+tools/test_tiles
 tools/x11_pattern
 tools/x11_window
 
@@ -21,3 +22,7 @@ results/*.strace
 results/*.pid
 results/*.log
 results/*.stderr
+
+# Python bytecode
+__pycache__/
+*.pyc

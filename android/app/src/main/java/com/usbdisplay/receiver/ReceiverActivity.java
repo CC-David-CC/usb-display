@@ -8,8 +8,11 @@ import android.graphics.Paint;
 import android.graphics.Rect;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.Process;
 import android.util.Log;
+import android.view.Choreographer;
 import android.view.View;
 import android.view.WindowManager;
 
@@ -21,6 +24,11 @@ import java.net.Socket;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 
+/**
+ * E1.1 receiver: network thread assembles transactions (never presenting
+ * partial state); the UI thread presents completed transactions at VSYNC
+ * through double-buffered slots owned by PersistentFramebuffer.
+ */
 public final class ReceiverActivity extends Activity {
     private static final String TAG = "UsbDisplay";
     private static final int FRAME_WIDTH = 3120;
@@ -28,15 +36,39 @@ public final class ReceiverActivity extends Activity {
     private static final int PORT = 37373;
 
     private PersistentFramebuffer framebuffer;
+    private TransactionAssembler assembler;
     private FrameView view;
     private volatile boolean running = true;
     private Thread receiverThread;
-    private long intervalStartNs;
-    private long intervalCpuStartNs;
-    private long presentationFrames;
-    private long presentationBytes;
-    private long decodeNsTotal;
-    private long presentationNsTotal;
+    private Handler metricsHandler;
+    /* Cached on the UI thread: Choreographer.getInstance() requires the
+     * calling thread to have a Looper, but postFrameCallback() itself is
+     * thread-safe (synchronized internally). */
+    private Choreographer choreographer;
+
+    /* Receiver-side counters written by the network thread. */
+    private volatile long bytesReceived;
+    private volatile long rectanglesReceived;
+
+    /* Metrics interval state (UI thread only). */
+    private long metricStartNs;
+    private long metricBaseTx;
+    private long metricBasePresented;
+    private long metricBaseDecodeNs;
+    private long metricBaseReconstructNs;
+    private long metricBasePresentPrepNs;
+    private long metricBaseBytes;
+    private long metricBaseRectangles;
+
+    private final Choreographer.FrameCallback presentCallback =
+            new Choreographer.FrameCallback() {
+        @Override
+        public void doFrame(long frameTimeNanos) {
+            if (framebuffer.presentAtVsync()) {
+                view.invalidate();
+            }
+        }
+    };
 
     @Override
     protected void onCreate(Bundle state) {
@@ -47,9 +79,7 @@ public final class ReceiverActivity extends Activity {
         getWindow().setStatusBarColor(Color.BLACK);
         getWindow().setNavigationBarColor(Color.BLACK);
         // Extend under the punch-hole cutout so the window covers the full
-        // panel. Without this the OS insets the window past the cutout
-        // (128 px dead bar in landscape) and the bitmap is scaled and
-        // letterboxed instead of mapping 1:1 to the screen.
+        // panel (1:1 mapping, no dead bar, no letterbox scaling).
         if (Build.VERSION.SDK_INT >= 28) {
             WindowManager.LayoutParams lp = getWindow().getAttributes();
             lp.layoutInDisplayCutoutMode =
@@ -57,11 +87,38 @@ public final class ReceiverActivity extends Activity {
             getWindow().setAttributes(lp);
         }
         framebuffer = new PersistentFramebuffer(FRAME_WIDTH, FRAME_HEIGHT);
+        assembler = new TransactionAssembler(new TransactionAssembler.Sink() {
+            @Override
+            public void applyRectangle(FrameMessage message) {
+                framebuffer.applyRectangle(message);
+            }
+
+            @Override
+            public void onTransactionComplete(long transactionId, int rectangleCount) {
+                framebuffer.onTransactionComplete(transactionId, rectangleCount);
+                /* Schedule presentation at the next VSYNC. Choreographer
+                 * coalesces duplicate posts of the same callback, so a
+                 * burst of completions presents only the latest state.
+                 * This runs on the network thread: use the instance cached
+                 * on the UI thread (postFrameCallback is thread-safe). */
+                choreographer.postFrameCallback(presentCallback);
+            }
+
+            @Override
+            public void onProtocolError(String reason) {
+                framebuffer.onProtocolError(reason);
+            }
+        });
         view = new FrameView(this);
         setContentView(view);
         hideSystemUi();
-        intervalStartNs = System.nanoTime();
-        intervalCpuStartNs = Process.getElapsedCpuTime();
+
+        metricsHandler = new Handler(Looper.getMainLooper());
+        metricStartNs = System.nanoTime();
+        resetMetricBase();
+        metricsHandler.post(metricsRunnable);
+
+        choreographer = Choreographer.getInstance();
         receiverThread = new Thread(new Runnable() {
             @Override public void run() { receiveLoop(); }
         }, "usb-display-receiver");
@@ -90,72 +147,117 @@ public final class ReceiverActivity extends Activity {
             socket.setTcpNoDelay(true);
             socket.setReceiveBufferSize(4 * 1024 * 1024);
             Log.i(TAG, "connected to host through ADB reverse");
+            assembler.connectionStarted();
             DataInputStream input = new DataInputStream(socket.getInputStream());
-            byte[] headerBytes = new byte[FrameUpdate.HEADER_SIZE];
+            byte[] headerBuf = new byte[FrameMessage.HEADER_SIZE];
+            ByteBuffer headerWrap = ByteBuffer.wrap(headerBuf);
+            headerWrap.order(ByteOrder.BIG_ENDIAN);
+            /* Reusable payload buffer: at most one full frame. */
+            byte[] payloadBuf = new byte[FRAME_WIDTH * FRAME_HEIGHT * 4];
             while (running) {
-                input.readFully(headerBytes);
-                ByteBuffer header = ByteBuffer.wrap(headerBytes).order(ByteOrder.BIG_ENDIAN);
-                long payloadBytes = header.getLong(88);
-                if (payloadBytes < 0 || payloadBytes > (long) FRAME_WIDTH * FRAME_HEIGHT * 4L) {
-                    throw new IOException("invalid payload size: " + payloadBytes);
+                input.readFully(headerBuf);
+                FrameMessage message;
+                try {
+                    int messageType = headerWrap.getInt(16);
+                    if (messageType == FrameMessage.MSG_TX_END) {
+                        message = FrameMessage.read(headerWrap,
+                                ByteBuffer.wrap(payloadBuf, 0, 0));
+                    } else {
+                        long payloadBytes = headerWrap.getLong(112);
+                        if (payloadBytes <= 0 || payloadBytes > payloadBuf.length) {
+                            throw new IllegalArgumentException(
+                                    "invalid payload size: " + payloadBytes);
+                        }
+                        input.readFully(payloadBuf, 0, (int) payloadBytes);
+                        message = FrameMessage.read(headerWrap,
+                                ByteBuffer.wrap(payloadBuf, 0, (int) payloadBytes));
+                    }
+                } catch (IllegalArgumentException e) {
+                    Log.e(TAG, "malformed message; closing connection", e);
+                    break;
                 }
-                byte[] payloadBytesArray = new byte[(int) payloadBytes];
-                input.readFully(payloadBytesArray);
-                ByteBuffer payload = ByteBuffer.wrap(payloadBytesArray).order(ByteOrder.LITTLE_ENDIAN);
-                long decodeStart = System.nanoTime();
-                FrameUpdate update = FrameUpdate.read(header, payload);
-                framebuffer.apply(update);
-                long decodeEnd = System.nanoTime();
-                decodeNsTotal += decodeEnd - decodeStart;
-                long presentationStart = System.nanoTime();
-                view.present(framebuffer.bitmap());
-                long presentationEnd = System.nanoTime();
-                presentationNsTotal += presentationEnd - presentationStart;
-                presentationFrames++;
-                presentationBytes += update.payloadBytes;
-                long now = System.nanoTime();
-                if (now - intervalStartNs >= 2_000_000_000L) {
-                    double seconds = (now - intervalStartNs) / 1_000_000_000.0;
-                    long frames = presentationFrames;
-                    long bytes = presentationBytes;
-                    double fps = frames / seconds;
-                    double mbps = bytes * 8.0 / seconds / 1_000_000.0;
-                    double decodeMs = frames > 0 ? (decodeNsTotal / 1_000_000.0) / frames : 0;
-                    double presentationMs = frames > 0 ? (presentationNsTotal / 1_000_000.0) / frames : 0;
-                    double cpuPercent = 100.0 * (Process.getElapsedCpuTime() - intervalCpuStartNs)
-                            / (now - intervalStartNs);
-                    Log.i(TAG, String.format(
-                            "METRIC fps=%.3f throughput_mbps=%.3f decode_ms=%.3f presentation_ms=%.3f cpu_percent=%.3f frames=%d sequence=%d",
-                            fps, mbps, decodeMs, presentationMs, cpuPercent,
-                            presentationFrames, framebuffer.sequence()));
-                    intervalStartNs = now;
-                    intervalCpuStartNs = Process.getElapsedCpuTime();
-                    presentationFrames = 0;
-                    presentationBytes = 0;
-                    decodeNsTotal = 0;
-                    presentationNsTotal = 0;
+                if (message.messageType == FrameMessage.MSG_RECT_UPDATE) {
+                    rectanglesReceived++;
                 }
+                assembler.feed(message);
+                if (framebuffer.lastProtocolError != null) {
+                    Log.e(TAG, "protocol error; closing connection: "
+                            + framebuffer.lastProtocolError);
+                    break;
+                }
+                bytesReceived += FrameMessage.HEADER_SIZE + (int) message.payloadBytes;
             }
         } catch (EOFException e) {
             Log.i(TAG, "host closed the stream");
-        } catch (IOException | RuntimeException e) {
+        } catch (IOException e) {
             if (running) Log.e(TAG, "receiver stopped", e);
         } finally {
-            running = false;
+            /* Discard any partial transaction; a reconnect requires a
+             * complete full-frame resynchronization. */
+            assembler.connectionEnded();
             Log.i(TAG, "receiver thread exiting");
         }
     }
 
+    private void resetMetricBase() {
+        metricBaseTx = framebuffer.completedTransactions();
+        metricBasePresented = framebuffer.presentedFrames();
+        metricBaseDecodeNs = framebuffer.decodeNs;
+        metricBaseReconstructNs = framebuffer.reconstructNs;
+        metricBasePresentPrepNs = framebuffer.presentPrepNs;
+        metricBaseBytes = bytesReceived;
+        metricBaseRectangles = rectanglesReceived;
+    }
+
+    private final Runnable metricsRunnable = new Runnable() {
+        @Override
+        public void run() {
+            long now = System.nanoTime();
+            double seconds = (now - metricStartNs) / 1_000_000_000.0;
+            if (seconds >= 2.0) {
+                long dTx = framebuffer.completedTransactions() - metricBaseTx;
+                long dPresented = framebuffer.presentedFrames() - metricBasePresented;
+                long dDecode = framebuffer.decodeNs - metricBaseDecodeNs;
+                long dReconstruct = framebuffer.reconstructNs - metricBaseReconstructNs;
+                long dPrep = framebuffer.presentPrepNs - metricBasePresentPrepNs;
+                long dBytes = bytesReceived - metricBaseBytes;
+                long dRects = rectanglesReceived - metricBaseRectangles;
+                Log.i(TAG, String.format(
+                        "METRIC tx_rate=%.3f presented_rate=%.3f rect_rate=%.3f "
+                        + "throughput_mbps=%.3f decode_ms_per_tx=%.3f "
+                        + "reconstruct_ms_per_tx=%.3f present_prep_ms_per_tx=%.3f "
+                        + "present_latency_ms=%.3f dropped=%d tx=%d presented=%d "
+                        + "rects=%d bytes=%d",
+                        dTx / seconds, dPresented / seconds, dRects / seconds,
+                        dBytes * 8.0 / seconds / 1_000_000.0,
+                        dTx > 0 ? (dDecode / 1_000_000.0) / dTx : 0,
+                        dTx > 0 ? (dReconstruct / 1_000_000.0) / dTx : 0,
+                        dTx > 0 ? (dPrep / 1_000_000.0) / dTx : 0,
+                        framebuffer.lastPresentLatencyNs / 1_000_000.0,
+                        framebuffer.droppedPublications,
+                        framebuffer.completedTransactions(),
+                        framebuffer.presentedFrames(),
+                        rectanglesReceived, bytesReceived));
+                metricStartNs = now;
+                resetMetricBase();
+            }
+            metricsHandler.postDelayed(this, 250);
+        }
+    };
+
     @Override
     protected void onDestroy() {
         running = false;
+        if (metricsHandler != null) metricsHandler.removeCallbacksAndMessages(null);
+        choreographer.removeFrameCallback(presentCallback);
         if (receiverThread != null) receiverThread.interrupt();
         super.onDestroy();
     }
 
     private final class FrameView extends View {
         private final Paint paint = new Paint();
-        private Bitmap current;
+        private final Rect destination = new Rect();
+        private long lastDrawnVersion = -1;
 
         FrameView(ReceiverActivity activity) {
             super(activity);
@@ -164,15 +266,13 @@ public final class ReceiverActivity extends Activity {
             setBackgroundColor(Color.BLACK);
         }
 
-        void present(Bitmap bitmap) {
-            current = bitmap;
-            postInvalidateOnAnimation();
-        }
-
         @Override
         protected void onDraw(Canvas canvas) {
             super.onDraw(canvas);
-            Bitmap bitmap = current;
+            /* drawTarget is only ever a slot the network thread is not
+             * writing (DRAWING ownership), so this read is safe. */
+            Bitmap bitmap = framebuffer.drawTarget;
+            long version = framebuffer.drawTargetVersion;
             if (bitmap == null) {
                 canvas.drawColor(Color.BLACK);
                 return;
@@ -181,9 +281,13 @@ public final class ReceiverActivity extends Activity {
                                    (float) getHeight() / bitmap.getHeight());
             int width = Math.round(bitmap.getWidth() * scale);
             int height = Math.round(bitmap.getHeight() * scale);
-            int left = (getWidth() - width) / 2;
-            int top = (getHeight() - height) / 2;
-            canvas.drawBitmap(bitmap, null, new Rect(left, top, left + width, top + height), paint);
+            destination.set((getWidth() - width) / 2, (getHeight() - height) / 2,
+                            (getWidth() + width) / 2, (getHeight() + height) / 2);
+            canvas.drawBitmap(bitmap, null, destination, paint);
+            if (version != lastDrawnVersion) {
+                lastDrawnVersion = version;
+                framebuffer.notePresented();
+            }
         }
     }
 }

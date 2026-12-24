@@ -2,6 +2,7 @@
 #include "framebuffer.h"
 #include "protocol.h"
 #include "preflight.h"
+#include "tiles.h"
 
 #include <arpa/inet.h>
 #include <errno.h>
@@ -32,25 +33,32 @@ static void put_u64(uint8_t *p, uint64_t value) {
     }
 }
 
+/* Encode a protocol v2 header. Layout is documented in protocol.h. */
 static void encode_header(const FrameUpdate *update, uint8_t header[FRAME_HEADER_SIZE]) {
     memset(header, 0, FRAME_HEADER_SIZE);
     put_u32(header + 0, FRAME_MAGIC);
     put_u32(header + 4, FRAME_VERSION);
     put_u32(header + 8, FRAME_HEADER_SIZE);
-    put_u32(header + 12, update->format);
-    put_u64(header + 16, update->flags);
-    put_u64(header + 24, update->sequence);
-    put_u64(header + 32, update->capture_realtime_ns);
-    put_u64(header + 40, update->capture_monotonic_ns);
-    put_u64(header + 48, update->capture_ns);
-    put_u64(header + 56, update->convert_ns);
-    put_u32(header + 64, (uint32_t)update->x);
-    put_u32(header + 68, (uint32_t)update->y);
-    put_u32(header + 72, update->width);
-    put_u32(header + 76, update->height);
-    put_u32(header + 80, update->frame_width);
-    put_u32(header + 84, update->frame_height);
-    put_u64(header + 88, update->payload_bytes);
+    put_u32(header + 12, FRAME_FORMAT_BGRA8888);
+    put_u32(header + 16, update->message_type);
+    /* header+20 reserved */
+    put_u64(header + 24, update->flags);
+    put_u64(header + 32, update->transaction_id);
+    put_u64(header + 40, update->sequence);
+    put_u64(header + 48, update->capture_realtime_ns);
+    put_u64(header + 56, update->capture_monotonic_ns);
+    put_u64(header + 64, update->capture_ns);
+    put_u64(header + 72, update->convert_ns);
+    put_u32(header + 80, update->rectangle_count);
+    put_u32(header + 84, update->rectangle_index);
+    put_u32(header + 88, (uint32_t)update->x);
+    put_u32(header + 92, (uint32_t)update->y);
+    put_u32(header + 96, update->width);
+    put_u32(header + 100, update->height);
+    put_u32(header + 104, update->frame_width);
+    put_u32(header + 108, update->frame_height);
+    put_u64(header + 112, update->payload_bytes);
+    /* header+120 reserved */
 }
 
 static int send_all(int fd, const uint8_t *data, size_t length) {
@@ -92,7 +100,7 @@ static double process_cpu_percent(const struct rusage *before,
     double before_us = (before->ru_utime.tv_sec + before->ru_stime.tv_sec) * 1000000.0
                      + before->ru_utime.tv_usec + before->ru_stime.tv_usec;
     double after_us = (after->ru_utime.tv_sec + after->ru_stime.tv_sec) * 1000000.0
-                    + after->ru_utime.tv_usec + after->ru_stime.tv_usec;
+                     + after->ru_utime.tv_usec + after->ru_stime.tv_usec;
     return elapsed > 0 ? ((after_us - before_us) / 1000000.0) / elapsed * 100.0 : 0;
 }
 
@@ -118,9 +126,84 @@ static void sleep_until(uint64_t deadline) {
     while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, NULL) == EINTR) {}
 }
 
+/* Send one rectangle update message. Returns 0 on success. */
+static int send_rect_update(int fd,
+                            const Framebuffer *framebuffer,
+                            uint64_t *sequence,
+                            uint64_t transaction_id,
+                            uint32_t rectangle_count,
+                            uint32_t rectangle_index,
+                            uint64_t flags,
+                            uint64_t capture_realtime,
+                            uint64_t capture_monotonic,
+                            uint64_t capture_ns,
+                            uint64_t convert_ns,
+                            uint32_t x, uint32_t y,
+                            uint32_t width, uint32_t height,
+                            const uint8_t *payload,
+                            size_t payload_bytes) {
+    FrameUpdate update = {
+        .message_type = FRAME_MSG_RECT_UPDATE,
+        .flags = flags,
+        .transaction_id = transaction_id,
+        .sequence = ++(*sequence),
+        .capture_realtime_ns = capture_realtime,
+        .capture_monotonic_ns = capture_monotonic,
+        .capture_ns = capture_ns,
+        .convert_ns = convert_ns,
+        .rectangle_count = rectangle_count,
+        .rectangle_index = rectangle_index,
+        .x = (int32_t)x, .y = (int32_t)y,
+        .width = width, .height = height,
+        .frame_width = (uint32_t)framebuffer->width,
+        .frame_height = (uint32_t)framebuffer->height,
+        .payload = payload,
+        .payload_bytes = payload_bytes
+    };
+    uint8_t header[FRAME_HEADER_SIZE];
+    encode_header(&update, header);
+    if (send_all(fd, header, FRAME_HEADER_SIZE) != 0) return -1;
+    return send_all(fd, payload, payload_bytes);
+}
+
+/* Send the transaction completion marker. Returns 0 on success. */
+static int send_tx_end(int fd,
+                       const Framebuffer *framebuffer,
+                       uint64_t *sequence,
+                       uint64_t transaction_id,
+                       uint32_t rectangle_count,
+                       uint64_t capture_realtime,
+                       uint64_t capture_monotonic,
+                       uint64_t capture_ns,
+                       uint64_t convert_ns) {
+    FrameUpdate update = {
+        .message_type = FRAME_MSG_TX_END,
+        .flags = 0,
+        .transaction_id = transaction_id,
+        .sequence = ++(*sequence),
+        .capture_realtime_ns = capture_realtime,
+        .capture_monotonic_ns = capture_monotonic,
+        .capture_ns = capture_ns,
+        .convert_ns = convert_ns,
+        .rectangle_count = rectangle_count,
+        .rectangle_index = rectangle_count,
+        .frame_width = (uint32_t)framebuffer->width,
+        .frame_height = (uint32_t)framebuffer->height,
+        .payload = NULL,
+        .payload_bytes = 0
+    };
+    uint8_t header[FRAME_HEADER_SIZE];
+    encode_header(&update, header);
+    return send_all(fd, header, FRAME_HEADER_SIZE);
+}
+
 static void usage(const char *program) {
     fprintf(stderr,
-            "usage: %s [--port PORT] [--fps FPS] [--seconds SECONDS] [--frames COUNT]\n",
+            "usage: %s [--port PORT] [--fps FPS] [--seconds SECONDS]\n"
+            "           [--frames CAPTURE_PASSES] [--mode full|tiles]\n"
+            "  --mode full  E0 baseline: every capture is a full-frame transaction\n"
+            "  --mode tiles E1: exact 64x64 dirty-tile transactions vs receiver state\n"
+            "  --frames     stop after N capture passes\n",
             program);
 }
 
@@ -129,11 +212,18 @@ int main(int argc, char **argv) {
     int requested_fps = 5;
     double requested_seconds = 0;
     uint64_t frame_limit = 0;
+    int tile_mode = 0;
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--port") == 0 && i + 1 < argc) port = atoi(argv[++i]);
         else if (strcmp(argv[i], "--fps") == 0 && i + 1 < argc) requested_fps = atoi(argv[++i]);
         else if (strcmp(argv[i], "--seconds") == 0 && i + 1 < argc) requested_seconds = atof(argv[++i]);
         else if (strcmp(argv[i], "--frames") == 0 && i + 1 < argc) frame_limit = strtoull(argv[++i], NULL, 10);
+        else if (strcmp(argv[i], "--mode") == 0 && i + 1 < argc) {
+            const char *mode = argv[++i];
+            if (strcmp(mode, "full") == 0) tile_mode = 0;
+            else if (strcmp(mode, "tiles") == 0) tile_mode = 1;
+            else { usage(argv[0]); return 2; }
+        }
         else if (strcmp(argv[i], "--help") == 0) { usage(argv[0]); return 0; }
         else { usage(argv[0]); return 2; }
     }
@@ -170,13 +260,26 @@ int main(int argc, char **argv) {
         return 1;
     }
 
+    TileState reference = {0};
+    if (tile_mode && !tile_state_init(&reference, framebuffer.width, framebuffer.height)) {
+        fprintf(stderr, "tile reference allocation failed\n");
+        tile_state_free(&reference);
+        framebuffer_close(&framebuffer);
+        close(server);
+        return 1;
+    }
+
     uint64_t start = framebuffer_monotonic_ns();
     uint64_t deadline = requested_seconds > 0
                       ? start + (uint64_t)(requested_seconds * 1000000000.0) : UINT64_MAX;
     uint64_t next_frame = start;
     uint64_t interval_ns = 1000000000ULL / (uint64_t)requested_fps;
-    uint64_t frames = 0, bytes = 0, sequence = 0;
-    double capture_sum = 0, convert_sum = 0, transmit_sum = 0, total_sum = 0;
+    uint64_t captures = 0, transactions = 0, rectangles = 0;
+    uint64_t bytes = 0, sequence = 0, transaction_id = 0;
+    uint64_t changed_tiles_total = 0, changed_pixels_total = 0;
+    uint64_t full_transactions = 0, tile_transactions = 0, empty_captures = 0;
+    double capture_sum = 0, convert_sum = 0, compare_sum = 0;
+    double transmit_sum = 0, total_sum = 0;
     int client = -1;
     unsigned long long system_total_before = 0, system_idle_before = 0;
     unsigned long long system_total_after = 0, system_idle_after = 0;
@@ -185,7 +288,7 @@ int main(int argc, char **argv) {
     getrusage(RUSAGE_SELF, &process_before);
 
     while (framebuffer_monotonic_ns() < deadline &&
-           (!frame_limit || frames < frame_limit)) {
+           (!frame_limit || captures < frame_limit)) {
         if (client < 0) {
             uint64_t now = framebuffer_monotonic_ns();
             int timeout = -1;
@@ -212,11 +315,31 @@ int main(int argc, char **argv) {
             struct timeval send_timeout = {.tv_sec = 5, .tv_usec = 0};
             setsockopt(client, SOL_SOCKET, SO_SNDTIMEO, &send_timeout, sizeof(send_timeout));
             next_frame = framebuffer_monotonic_ns();
-            fprintf(stderr, "receiver connected\n");
+            /* Any new connection invalidates the expected receiver state:
+             * the next transaction must be a complete full frame. */
+            if (tile_mode) reference.valid = 0;
+            fprintf(stderr, "receiver connected; reference invalidated; full-frame transaction required\n");
+        }
+
+        /* The protocol is send-only: a readable client socket can only mean
+         * the peer closed or errored. Detect silent disconnects so the
+         * reference is invalidated and a reconnect can resynchronize. */
+        if (client >= 0) {
+            struct pollfd cpfd = {.fd = client, .events = POLLIN};
+            int pr = poll(&cpfd, 1, 0);
+            if (pr < 0 && errno != EINTR) { perror("poll client"); break; }
+            if (pr > 0 && (cpfd.revents & (POLLIN | POLLERR | POLLHUP))) {
+                fprintf(stderr, "receiver disconnected by peer (revents=0x%x)\n",
+                        cpfd.revents);
+                close(client);
+                client = -1;
+                if (tile_mode) reference.valid = 0;
+                continue;
+            }
         }
 
         uint64_t frame_start = framebuffer_monotonic_ns();
-        if (frame_start >= deadline || (frame_limit && frames >= frame_limit)) break;
+        if (frame_start >= deadline || (frame_limit && captures >= frame_limit)) break;
         FramebufferTiming timing = {0};
         uint64_t capture_realtime = framebuffer_realtime_ns();
         uint64_t capture_monotonic = framebuffer_monotonic_ns();
@@ -224,50 +347,154 @@ int main(int argc, char **argv) {
             fprintf(stderr, "capture failed; stopping sender\n");
             break;
         }
-        FrameUpdate update = {
-            .sequence = ++sequence,
-            .x = 0, .y = 0,
-            .width = (uint32_t)framebuffer.width,
-            .height = (uint32_t)framebuffer.height,
-            .frame_width = (uint32_t)framebuffer.width,
-            .frame_height = (uint32_t)framebuffer.height,
-            .format = FRAME_FORMAT_BGRA8888,
-            .payload = framebuffer.pixels,
-            .payload_bytes = (size_t)framebuffer.width * (size_t)framebuffer.height * 4,
-            .capture_realtime_ns = capture_realtime,
-            .capture_monotonic_ns = capture_monotonic,
-            .capture_ns = timing.capture_ns,
-            .convert_ns = timing.convert_ns,
-            .flags = FRAME_FLAG_FULL_FRAME
-        };
-        uint8_t header[FRAME_HEADER_SIZE];
-        encode_header(&update, header);
+        captures++;
+        capture_sum += (double)timing.capture_ns / 1000000.0;
+        convert_sum += (double)timing.convert_ns / 1000000.0;
+
         uint64_t transmit_start = framebuffer_monotonic_ns();
-        int send_result = send_all(client, header, sizeof(header));
-        if (send_result == 0) send_result = send_all(client, update.payload, update.payload_bytes);
+        int send_result = 0;
+        size_t tx_payload_bytes = 0;
+        uint32_t tx_rectangles = 0;
+
+        if (!tile_mode || !reference.valid) {
+            /* Full-frame transaction: initialization, reconnect resync, or
+             * the E0 baseline (one full-frame rectangle per capture). */
+            uint64_t tx = ++transaction_id;
+            size_t payload_bytes = (size_t)framebuffer.width * framebuffer.height * 4;
+            send_result = send_rect_update(client, &framebuffer, &sequence,
+                                           tx, 1, 0, FRAME_FLAG_FULL_FRAME,
+                                           capture_realtime, capture_monotonic,
+                                           timing.capture_ns, timing.convert_ns,
+                                           0, 0,
+                                           (uint32_t)framebuffer.width,
+                                           (uint32_t)framebuffer.height,
+                                           framebuffer.pixels, payload_bytes);
+            if (send_result == 0) {
+                tx_payload_bytes = payload_bytes;
+                tx_rectangles = 1;
+                rectangles++;
+                /* Commit the reference only after successful transmission. */
+                if (tile_mode) {
+                    memcpy(reference.pixels, framebuffer.pixels, reference.pixels_bytes);
+                    reference.valid = 1;
+                }
+                send_result = send_tx_end(client, &framebuffer, &sequence,
+                                          tx, 1,
+                                          capture_realtime, capture_monotonic,
+                                          timing.capture_ns, timing.convert_ns);
+                if (send_result == 0) {
+                    transactions++;
+                    full_transactions++;
+                    bytes += 2 * FRAME_HEADER_SIZE + payload_bytes;
+                }
+            }
+        } else {
+            /* Exact comparison against the receiver's expected state. */
+            uint64_t compare_start = framebuffer_monotonic_ns();
+            TileRect *rects = malloc(sizeof(TileRect) * (size_t)reference.tile_count);
+            if (!rects) {
+                fprintf(stderr, "tile rectangle allocation failed\n");
+                break;
+            }
+            uint64_t changed_pixels = 0;
+            int diff = tile_diff_count(&reference, framebuffer.pixels,
+                                       rects, reference.tile_count,
+                                       &changed_pixels);
+            compare_sum += (double)(framebuffer_monotonic_ns() - compare_start) / 1000000.0;
+            if (diff < 0) {
+                free(rects);
+                fprintf(stderr, "tile diff exceeded bounds; stopping sender\n");
+                break;
+            }
+            if (diff == 0) {
+                /* Unchanged capture: transmit nothing, not even TX_END. */
+                empty_captures++;
+            } else {
+                uint64_t tx = ++transaction_id;
+                int sent_tiles = 0;
+                for (int r = 0; r < diff; r++) {
+                    const TileRect *rect = &rects[r];
+                    size_t offset = ((size_t)rect->y * framebuffer.width + rect->x) * 4;
+                    size_t rect_bytes = (size_t)rect->width * rect->height * 4;
+                    send_result = send_rect_update(client, &framebuffer, &sequence,
+                                                   tx, (uint32_t)diff, (uint32_t)r,
+                                                   0,
+                                                   capture_realtime, capture_monotonic,
+                                                   timing.capture_ns, timing.convert_ns,
+                                                   rect->x, rect->y,
+                                                   rect->width, rect->height,
+                                                   framebuffer.pixels + offset,
+                                                   rect_bytes);
+                    if (send_result != 0) break;
+                    /* Ordered TCP success: the receiver's expected state now
+                     * contains this exact rectangle. */
+                    for (uint32_t y = 0; y < rect->height; y++) {
+                        size_t row_offset = ((size_t)(rect->y + y) * framebuffer.width +
+                                             rect->x) * 4;
+                        memcpy(reference.pixels + row_offset,
+                               framebuffer.pixels + row_offset,
+                               (size_t)rect->width * 4);
+                    }
+                    sent_tiles++;
+                    rectangles++;
+                    tx_payload_bytes += rect_bytes;
+                }
+                changed_tiles_total += (uint64_t)diff;
+                changed_pixels_total += changed_pixels;
+                if (send_result == 0) {
+                    /* Transaction completion marker: the receiver may now
+                     * present the transaction atomically. */
+                    send_result = send_tx_end(client, &framebuffer, &sequence,
+                                              tx, (uint32_t)diff,
+                                              capture_realtime, capture_monotonic,
+                                              timing.capture_ns, timing.convert_ns);
+                }
+                if (send_result == 0) {
+                    tx_rectangles = (uint32_t)sent_tiles;
+                    transactions++;
+                    tile_transactions++;
+                    bytes += (uint64_t)sent_tiles * FRAME_HEADER_SIZE
+                           + FRAME_HEADER_SIZE + tx_payload_bytes;
+                }
+            }
+            free(rects);
+        }
+
         uint64_t transmit_end = framebuffer_monotonic_ns();
         if (send_result != 0) {
-            fprintf(stderr, "receiver disconnected: %s\n", strerror(errno));
+            fprintf(stderr, "receiver disconnected or transmission failed: %s\n",
+                    strerror(errno));
             close(client);
             client = -1;
+            if (tile_mode) reference.valid = 0;
             continue;
         }
         uint64_t frame_end = framebuffer_monotonic_ns();
-        double capture_ms = (double)timing.capture_ns / 1000000.0;
-        double convert_ms = (double)timing.convert_ns / 1000000.0;
         double transmit_ms = (double)(transmit_end - transmit_start) / 1000000.0;
         double total_ms = (double)(frame_end - frame_start) / 1000000.0;
-        capture_sum += capture_ms;
-        convert_sum += convert_ms;
         transmit_sum += transmit_ms;
         total_sum += total_ms;
-        frames++;
-        bytes += sizeof(header) + update.payload_bytes;
-        if (frames == 1 || frames % 10 == 0) {
+        if (!tile_mode && (transactions == 1 || transactions % 10 == 0)) {
             fprintf(stderr,
-                    "frame=%llu capture_ms=%.3f convert_ms=%.3f transmit_ms=%.3f total_ms=%.3f bytes=%zu\n",
-                    (unsigned long long)frames, capture_ms, convert_ms, transmit_ms,
-                    total_ms, update.payload_bytes);
+                    "transaction=%llu rectangles=%u capture_ms=%.3f convert_ms=%.3f transmit_ms=%.3f total_ms=%.3f bytes=%zu\n",
+                    (unsigned long long)transactions, tx_rectangles,
+                    (double)timing.capture_ns / 1000000.0,
+                    (double)timing.convert_ns / 1000000.0,
+                    transmit_ms, total_ms, tx_payload_bytes);
+        }
+        if (tile_mode && (captures == 1 || captures % 30 == 0)) {
+            fprintf(stderr,
+                    "capture=%llu transactions=%llu rectangles=%llu changed_tiles=%llu changed_pixels=%llu bytes=%llu empty=%llu compare_ms=%.3f capture_ms=%.3f transmit_ms=%.3f\n",
+                    (unsigned long long)captures,
+                    (unsigned long long)transactions,
+                    (unsigned long long)rectangles,
+                    (unsigned long long)changed_tiles_total,
+                    (unsigned long long)changed_pixels_total,
+                    (unsigned long long)bytes,
+                    (unsigned long long)empty_captures,
+                    compare_sum / (double)captures,
+                    (double)timing.capture_ns / 1000000.0,
+                    transmit_ms);
         }
         next_frame += interval_ns;
         uint64_t now = framebuffer_monotonic_ns();
@@ -280,29 +507,46 @@ int main(int argc, char **argv) {
     getrusage(RUSAGE_SELF, &process_after);
     if (client >= 0) close(client);
     close(server);
+    tile_state_free(&reference);
     double elapsed = (double)(end - start) / 1000000000.0;
-    double achieved_fps = elapsed > 0 ? (double)frames / elapsed : 0;
+    double achieved_capture_fps = elapsed > 0 ? (double)captures / elapsed : 0;
+    double achieved_transaction_fps = elapsed > 0 ? (double)transactions / elapsed : 0;
+    double rectangle_rate = elapsed > 0 ? (double)rectangles / elapsed : 0;
     double throughput_mbps = elapsed > 0 ? (double)bytes * 8.0 / elapsed / 1000000.0 : 0;
     printf("{\n");
     printf("  \"region\": {\"x\": 3240, \"y\": 0, \"width\": 3120, \"height\": 1440},\n");
     printf("  \"requested_fps\": %d,\n", requested_fps);
     printf("  \"duration_seconds\": %.6f,\n", elapsed);
-    printf("  \"frames\": %llu,\n", (unsigned long long)frames);
-    printf("  \"achieved_fps\": %.6f,\n", achieved_fps);
+    printf("  \"protocol_version\": %u,\n", FRAME_VERSION);
+    printf("  \"mode\": \"%s\",\n", tile_mode ? "exact-64x64-tile-transactions" : "full-frame-transactions");
+    printf("  \"tile_size\": %d,\n", TILE_SIZE);
+    printf("  \"captures\": %llu,\n", (unsigned long long)captures);
+    printf("  \"achieved_capture_fps\": %.6f,\n", achieved_capture_fps);
+    printf("  \"transactions\": %llu,\n", (unsigned long long)transactions);
+    printf("  \"achieved_transaction_fps\": %.6f,\n", achieved_transaction_fps);
+    printf("  \"rectangles_sent\": %llu,\n", (unsigned long long)rectangles);
+    printf("  \"rectangle_rate\": %.6f,\n", rectangle_rate);
+    printf("  \"full_transactions\": %llu,\n", (unsigned long long)full_transactions);
+    printf("  \"tile_transactions\": %llu,\n", (unsigned long long)tile_transactions);
+    printf("  \"empty_captures\": %llu,\n", (unsigned long long)empty_captures);
+    printf("  \"changed_tiles_total\": %llu,\n", (unsigned long long)changed_tiles_total);
+    printf("  \"changed_pixels_total\": %llu,\n", (unsigned long long)changed_pixels_total);
     printf("  \"bytes_sent\": %llu,\n", (unsigned long long)bytes);
     printf("  \"throughput_mbps\": %.6f,\n", throughput_mbps);
-    printf("  \"capture_ms_mean\": %.6f,\n", mean(capture_sum, frames));
-    printf("  \"convert_ms_mean\": %.6f,\n", mean(convert_sum, frames));
-    printf("  \"transmit_ms_mean\": %.6f,\n", mean(transmit_sum, frames));
-    printf("  \"total_frame_ms_mean\": %.6f,\n", mean(total_sum, frames));
+    printf("  \"capture_ms_mean\": %.6f,\n", mean(capture_sum, captures));
+    printf("  \"convert_ms_mean\": %.6f,\n", mean(convert_sum, captures));
+    printf("  \"compare_ms_mean\": %.6f,\n", mean(compare_sum, captures));
+    printf("  \"transmit_ms_mean\": %.6f,\n", mean(transmit_sum, captures));
+    printf("  \"total_frame_ms_mean\": %.6f,\n", mean(total_sum, captures));
     printf("  \"process_cpu_percent\": %.6f,\n",
            process_cpu_percent(&process_before, &process_after, elapsed));
     printf("  \"system_cpu_percent\": %.6f,\n",
            system_cpu_percent(system_total_before, system_idle_before,
                               system_total_after, system_idle_after));
     printf("  \"encoding\": \"none (raw BGRA8888)\",\n");
-    printf("  \"transport\": \"ADB reverse TCP; raw full-frame BGRA8888\"\n");
+    printf("  \"transport\": \"ADB reverse TCP; %s\"\n",
+           tile_mode ? "atomic exact dirty-tile transactions" : "atomic full-frame transactions");
     printf("}\n");
     framebuffer_close(&framebuffer);
-    return frames ? 0 : 1;
+    return captures ? 0 : 1;
 }
