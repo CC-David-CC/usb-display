@@ -6,6 +6,15 @@ to a second engineer who may know how to help better. It records the goal, the
 architecture, everything proven, everything broken, every measurement, every
 trap, and the open questions.
 
+> **UPDATE 2026-12-24 (S10+ session): production backend is now the
+> window-layer canvas presenter** (wedge on the GL/SurfaceView backend on
+> this phone; see docs/live-s10-verification.md). **Residual open defect:**
+> during continuous motion the incremental present path transiently mixes
+> generations (visible tearing; presented hashes absent from the sender
+> log), while everything converges exactly at rest and static suppression
+> holds. See docs/phase4-benchmark.md for the matrix, the H4 evidence, and
+> the isolation plan.
+
 > **UPDATE 2026-12-24 (later session): the drag-load defect is ROOT-CAUSED.**
 > Section 7's localization to "host capture path under XLibre repaint load"
 > is **superseded**. The capture-coherence investigation found no

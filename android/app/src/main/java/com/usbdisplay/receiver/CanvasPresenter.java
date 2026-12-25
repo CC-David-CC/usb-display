@@ -29,6 +29,7 @@ import android.view.Choreographer;
  */
 public final class CanvasPresenter {
     private final CommittedFrame frame;
+    private final boolean diag;
     private final int[] presentPixels;
     private final Bitmap present;
     private final Runnable onPresented;
@@ -43,8 +44,10 @@ public final class CanvasPresenter {
     private long copiedRects = 0;
     private long copiedPixels = 0;
 
-    public CanvasPresenter(CommittedFrame frame, Runnable onPresented) {
+    public CanvasPresenter(CommittedFrame frame, boolean diag,
+                           Runnable onPresented) {
         this.frame = frame;
+        this.diag = diag;
         this.onPresented = onPresented;
         this.presentPixels = new int[frame.width() * frame.height()];
         this.present = Bitmap.createBitmap(frame.width(), frame.height(),
@@ -84,6 +87,22 @@ public final class CanvasPresenter {
         presentedGen = batch.generation;
         presents++;
         frame.applied(batch.generation);
+        if (diag) {
+            /* H4 boundary: hash of the pixels that were just made
+             * visible, in wire byte order (B, G, R, A). Compared
+             * against the sender's REHASH for the same generation. */
+            long h = 0xcbf29ce484222325L;
+            for (int i = 0; i < presentPixels.length; i++) {
+                int q = presentPixels[i];
+                h = (h ^ (q & 0xff)) * 0x100000001b3L;
+                h = (h ^ ((q >> 8) & 0xff)) * 0x100000001b3L;
+                h = (h ^ ((q >> 16) & 0xff)) * 0x100000001b3L;
+                h = (h ^ 0xff) * 0x100000001b3L;
+            }
+            android.util.Log.i("UsbDisplayGL", String.format(
+                    "PRESENTHASH gen=%d src=canvas hash=%016x",
+                    batch.generation, h));
+        }
         onPresented.run();
     }
 }

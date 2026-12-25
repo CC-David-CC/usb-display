@@ -1,0 +1,21 @@
+{
+  "backend": "canvas",
+  "workload": "static",
+  "wall_s": 8.12,
+  "captures": 129,
+  "captures_per_s": 15.89,
+  "transactions": 0,
+  "tx_per_s": 0.0,
+  "presentations": 0,
+  "presented_per_s": 0.0,
+  "wire_bytes_delta": 0,
+  "wire_mbps": 0.0,
+  "present_pixel_bytes": 0,
+  "host_cpu_pct": 63.6,
+  "phone_cpu_pct": null,
+  "h4_presented_txs": 0,
+  "h2_h4_match": 0,
+  "h2_h4_mismatch": [],
+  "final_frame_hash_ok": null,
+  "screencap": "phase4-canvas-static.png"
+}

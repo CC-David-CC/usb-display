@@ -1,0 +1,21 @@
+{
+  "backend": "legacy",
+  "workload": "sweep",
+  "wall_s": 3.0,
+  "captures": 70,
+  "captures_per_s": 23.33,
+  "transactions": 10,
+  "tx_per_s": 3.33,
+  "presentations": 2,
+  "presented_per_s": 0.67,
+  "wire_bytes_delta": 3500800,
+  "wire_mbps": 9.34,
+  "present_pixel_bytes": 8985600,
+  "host_cpu_pct": 45.5,
+  "phone_cpu_pct": null,
+  "h4_presented_txs": 0,
+  "h2_h4_match": 0,
+  "h2_h4_mismatch": [],
+  "final_frame_hash_ok": true,
+  "screencap": "phase4-legacy-sweep.png"
+}

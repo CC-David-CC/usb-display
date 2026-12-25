@@ -1,0 +1,24 @@
+{
+  "backend": "canvas",
+  "workload": "sweep",
+  "wall_s": 3.14,
+  "captures": 59,
+  "captures_per_s": 18.8,
+  "transactions": 10,
+  "tx_per_s": 3.19,
+  "presentations": 2,
+  "presented_per_s": 0.64,
+  "wire_bytes_delta": 2873344,
+  "wire_mbps": 7.32,
+  "present_pixel_bytes": 610304,
+  "host_cpu_pct": 40.3,
+  "phone_cpu_pct": null,
+  "h4_presented_txs": 2,
+  "h2_h4_match": 0,
+  "h2_h4_mismatch": [
+    2,
+    3
+  ],
+  "final_frame_hash_ok": true,
+  "screencap": "phase4-canvas-sweep.png"
+}

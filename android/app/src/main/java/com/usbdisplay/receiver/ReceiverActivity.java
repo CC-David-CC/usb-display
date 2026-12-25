@@ -187,7 +187,7 @@ public final class ReceiverActivity extends Activity {
             setContentView(view);
             if (presenter == null && framebuffer == null) {
                 final View target = view;
-                presenter = new CanvasPresenter(committed, new Runnable() {
+                presenter = new CanvasPresenter(committed, diagHash, new Runnable() {
                     @Override public void run() { target.invalidate(); }
                 });
             }
@@ -341,7 +341,7 @@ public final class ReceiverActivity extends Activity {
         public void run() {
             long now = System.nanoTime();
             double seconds = (now - metricStartNs) / 1_000_000_000.0;
-            if (seconds >= 2.0) {
+            if (seconds >= 0.5) {
                 if (glRenderer != null) {
                     long dBytes = bytesReceived - metricBaseBytes;
                     long dRects = rectanglesReceived - metricBaseRectangles;

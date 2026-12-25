@@ -1,0 +1,25 @@
+{
+  "backend": "gl",
+  "workload": "sweep",
+  "wall_s": 3.3,
+  "captures": 77,
+  "captures_per_s": 23.32,
+  "transactions": 10,
+  "tx_per_s": 3.03,
+  "presentations": 3,
+  "presented_per_s": 0.91,
+  "wire_bytes_delta": 4788736,
+  "wire_mbps": 11.6,
+  "present_pixel_bytes": 4079616,
+  "host_cpu_pct": 49.2,
+  "phone_cpu_pct": 0.0,
+  "h4_presented_txs": 3,
+  "h2_h4_match": 0,
+  "h2_h4_mismatch": [
+    2,
+    3,
+    4
+  ],
+  "final_frame_hash_ok": true,
+  "screencap": "phase4-gl-sweep.png"
+}

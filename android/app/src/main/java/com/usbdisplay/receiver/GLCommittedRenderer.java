@@ -46,6 +46,7 @@ public final class GLCommittedRenderer implements GLSurfaceView.Renderer {
     private int program = -1;
     private int textureId = -1;
     private int aPos = -1, aTex = -1, uTex = -1;
+    private ByteBuffer readback;
     private long uploadedBatches = 0;
     private long uploadedBytes = 0;
     private long presentedGen = -1;
@@ -157,6 +158,28 @@ public final class GLCommittedRenderer implements GLSurfaceView.Renderer {
                     "PRESENTED gen=%d rects=%d t_ns=%d",
                     batch.generation, batch.rects.length,
                     System.nanoTime()));
+            /* H4 boundary: GPU readback of the back buffer after the
+             * draw, hashed in wire byte order (B, G, R, A; glReadPixels
+             * returns R, G, B, A). Diagnostic only: ~17 MiB readback. */
+            if (readback == null) {
+                readback = ByteBuffer.allocateDirect(width * height * 4)
+                        .order(ByteOrder.nativeOrder());
+            }
+            GLES20.glReadPixels(0, 0, width, height, GLES20.GL_RGBA,
+                    GLES20.GL_UNSIGNED_BYTE, readback);
+            long h = 0xcbf29ce484222325L;
+            for (int i = 0; i < width * height; i++) {
+                int r = readback.get(i * 4) & 0xff;
+                int g = readback.get(i * 4 + 1) & 0xff;
+                int b = readback.get(i * 4 + 2) & 0xff;
+                h = (h ^ b) * 0x100000001b3L;
+                h = (h ^ g) * 0x100000001b3L;
+                h = (h ^ r) * 0x100000001b3L;
+                h = (h ^ 0xff) * 0x100000001b3L;
+            }
+            Log.i(TAG, String.format(
+                    "PRESENTHASH gen=%d src=gl hash=%016x",
+                    batch.generation, h));
         }
     }
 

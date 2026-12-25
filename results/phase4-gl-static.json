@@ -1,0 +1,21 @@
+{
+  "backend": "gl",
+  "workload": "static",
+  "wall_s": 8.15,
+  "captures": 128,
+  "captures_per_s": 15.71,
+  "transactions": 0,
+  "tx_per_s": 0.0,
+  "presentations": 0,
+  "presented_per_s": 0.0,
+  "wire_bytes_delta": 0,
+  "wire_mbps": 0.0,
+  "present_pixel_bytes": 0,
+  "host_cpu_pct": 62.3,
+  "phone_cpu_pct": null,
+  "h4_presented_txs": 0,
+  "h2_h4_match": 0,
+  "h2_h4_mismatch": [],
+  "final_frame_hash_ok": null,
+  "screencap": "phase4-gl-static.png"
+}
